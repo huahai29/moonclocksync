@@ -5,17 +5,20 @@ pub(all) suberror ClockError {
 }
 
 ///|
-/// Apply a centered affine transform to preserve precision near large epochs.
+/// A centered affine transform with an optional piecewise residual correction.
 #derive(ToJson)
 pub struct ClockModel {
   device_origin_s : Double
   reference_origin_s : Double
   rate : Double
+  correction_knots : ReadOnlyArray[CorrectionKnot]
 }
 
 ///|
 pub fn ClockModel::apply(self : ClockModel, time_s : Double) -> Double {
-  self.reference_origin_s + (time_s - self.device_origin_s) * self.rate
+  self.reference_origin_s +
+  (time_s - self.device_origin_s) * self.rate +
+  interpolate_correction(self.correction_knots, time_s)
 }
 
 ///|
@@ -114,7 +117,7 @@ fn linear_fit(pairs : Array[Pair]) -> ClockModel raise ClockError {
       "Shared pulses cannot determine a finite, positive clock rate",
     )
   }
-  { device_origin_s, reference_origin_s, rate, }
+  { device_origin_s, reference_origin_s, rate, correction_knots: [], }
 }
 
 ///|
@@ -168,24 +171,41 @@ fn screen_pairs(
 }
 
 ///|
-pub fn calibrate(
-  reference : Array[Event],
-  device : Array[Event],
-) -> Calibration raise ClockError {
-  let (pairs, reference_only_pulses, device_only_pulses) = pair_logs(
-    reference, device,
-  )
-  let (inliers, rejected_ids, outlier_cutoff_ms) = screen_pairs(pairs)
-  let model = linear_fit(inliers)
-  let drift_ppm = (model.rate - 1.0) * 1_000_000.0
-  guard drift_ppm.is_finite() else {
-    raise CalibrationError("Clock drift overflowed")
-  }
+fn fit_screened(
+  pairs : Array[Pair],
+  piecewise : Bool,
+) -> (Array[Pair], ClockModel, Array[String], Double?) raise ClockError {
+  let (inliers, rejected_ids, cutoff_ms) = screen_pairs(pairs)
+  let baseline = linear_fit(inliers)
   for i in 1..<inliers.length() {
     guard inliers[i - 1].device_s < inliers[i].device_s &&
       inliers[i - 1].reference_s < inliers[i].reference_s else {
       raise CalibrationError("Pulse order differs between device clocks")
     }
+  }
+  let model = if piecewise {
+    fit_piecewise(inliers, baseline)
+  } else {
+    baseline
+  }
+  (inliers, model, rejected_ids, cutoff_ms)
+}
+
+///|
+fn calibrate_with(
+  reference : Array[Event],
+  device : Array[Event],
+  piecewise : Bool,
+) -> Calibration raise ClockError {
+  let (pairs, reference_only_pulses, device_only_pulses) = pair_logs(
+    reference, device,
+  )
+  let (inliers, model, rejected_ids, outlier_cutoff_ms) = fit_screened(
+    pairs, piecewise,
+  )
+  let drift_ppm = (model.rate - 1.0) * 1_000_000.0
+  guard drift_ppm.is_finite() else {
+    raise CalibrationError("Clock drift overflowed")
   }
   {
     model,
@@ -198,6 +218,24 @@ pub fn calibrate(
     inlier_min_device_time_s: inliers[0].device_s,
     inlier_max_device_time_s: inliers[inliers.length() - 1].device_s,
   }
+}
+
+///|
+/// Fit a single clock rate after screening implausible pulses.
+pub fn calibrate(
+  reference : Array[Event],
+  device : Array[Event],
+) -> Calibration raise ClockError {
+  calibrate_with(reference, device, false)
+}
+
+///|
+/// Fit a screened clock rate and piecewise residual corrections.
+pub fn calibrate_piecewise(
+  reference : Array[Event],
+  device : Array[Event],
+) -> Calibration raise ClockError {
+  calibrate_with(reference, device, true)
 }
 
 ///|

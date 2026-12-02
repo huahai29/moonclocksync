@@ -58,22 +58,37 @@ fn load(path : String) -> Array[@clock.Event] raise @clock.ClockError {
 ///|
 let usage : String =
   #|MoonClockSync
-  #|  align REFERENCE.csv DEVICE.csv NEW_TIMELINE.csv
+  #|  align REFERENCE.csv DEVICE.csv NEW_TIMELINE.csv [--piecewise]
   #|  verify REFERENCE.csv DEVICE.csv
+
+///|
+fn align(
+  reference_path : String,
+  device_path : String,
+  output : String,
+  piecewise : Bool,
+) -> Unit raise @clock.ClockError {
+  let reference = load(reference_path)
+  let device = load(device_path)
+  let calibration = if piecewise {
+    @clock.calibrate_piecewise(reference, device)
+  } else {
+    @clock.calibrate(reference, device)
+  }
+  let timeline = @clock.timeline_csv(reference, device, calibration.model)
+  let error = write_new(output, timeline)
+  guard error.is_empty() else { raise @clock.InvalidInput(output, error) }
+  println(Json(calibration).stringify(indent=2))
+}
 
 ///|
 fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
   match args {
     [] | ["-h"] | ["--help"] => println(usage)
-    ["align", reference_path, device_path, output] => {
-      let reference = load(reference_path)
-      let device = load(device_path)
-      let calibration = @clock.calibrate(reference, device)
-      let timeline = @clock.timeline_csv(reference, device, calibration.model)
-      let error = write_new(output, timeline)
-      guard error.is_empty() else { raise @clock.InvalidInput(output, error) }
-      println(Json(calibration).stringify(indent=2))
-    }
+    ["align", reference_path, device_path, output] =>
+      align(reference_path, device_path, output, false)
+    ["align", reference_path, device_path, output, "--piecewise"] =>
+      align(reference_path, device_path, output, true)
     ["verify", reference_path, device_path] =>
       println(
         Json(@clock.verify(load(reference_path), load(device_path))).stringify(

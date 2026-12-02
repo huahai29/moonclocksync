@@ -16,7 +16,15 @@ moon test --target js
 
 `align` writes the timeline to a new path on a local filesystem that supports hard links. It prints a JSON report with the model, estimated drift in ppm, pulse counts, rejected IDs, the outlier cutoff, and the observed calibration interval. An existing output file is protected. Invalid input or a failed calibration exits with status 2 and reports the problem on stderr.
 
-`verify` compares a fixed offset with an ordinary offset-and-drift fit. It evaluates every fifth pulse starting at position three, then independently trains on the first 80% and tests on the final 20%. Errors are differences between paired pulse timestamps, in milliseconds. Verification keeps the two baselines comparable. The operational `align` command also screens outliers before its final fit.
+`align` uses a single clock rate by default. To model gradual changes in drift, add `--piecewise` after the output path.
+
+```sh
+moon run --target js cmd/main -- align reference.csv device.csv timeline.csv --piecewise
+```
+
+Piecewise calibration measures the median residual in each of 12 equal time windows, keeping windows with at least eight usable pulses. It needs at least three such windows. The report includes the resulting correction knots. The model interpolates between knots and extends the global rate past either end. Use the single-rate model for short logs or when extrapolation accuracy matters most.
+
+`verify` compares a fixed offset, an ordinary offset-and-drift fit, and the same piecewise model used by `align --piecewise`. It measures errors on three independently held-out sets, using every fifth pulse, the middle 20% as a simulated gap, and the final 20% as an extrapolation test. Errors are absolute differences between paired pulses in milliseconds. If there are too few populated windows, the report gives the reason and still returns the two baseline scores.
 
 ## CSV contract
 
@@ -41,10 +49,11 @@ python scripts/fetch_ibl_pulses.py ibl-pulses
 moon run --target js cmd/main -- verify ibl-pulses/probe01.csv ibl-pulses/probe00.csv
 ```
 
-| Held-out data | Offset only, median / max | Offset and drift, median / max |
-| --- | --- | --- |
-| Every fifth pulse (955) | 1.567 / 3.167 ms | 0.033 / 0.209 ms |
-| Final fifth (955) | 3.033 / 3.500 ms | 0.062 / 0.300 ms |
+| Held-out data | Offset only, median / max | Offset and drift, median / max | Piecewise, median / max |
+| --- | --- | --- | --- |
+| Every fifth pulse (955) | 1.567 / 3.167 ms | 0.033 / 0.209 ms | 0.012 / 0.191 ms |
+| Middle fifth (955) | 0.633 / 1.267 ms | 0.027 / 0.065 ms | 0.011 / 0.039 ms |
+| Final fifth (955) | 3.033 / 3.500 ms | 0.062 / 0.300 ms | 0.065 / 0.296 ms |
 
 [IBL's synchronization implementation](https://docs.internationalbrainlab.org/_modules/ibllib/ephys/sync_probes.html) describes the arrays and the published time mappings. The figures above apply to this recording. The example CSVs in the repository are synthetic.
 
