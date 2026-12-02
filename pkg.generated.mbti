@@ -1,0 +1,81 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "huahai29/moonclocksync"
+
+import {
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn calibrate(Array[Event], Array[Event]) -> Calibration raise ClockError
+
+pub fn read_log(String, source? : String) -> Array[Event] raise ClockError
+
+pub fn timeline_csv(Array[Event], Array[Event], ClockModel) -> String raise ClockError
+
+pub fn verify(Array[Event], Array[Event]) -> Verification raise ClockError
+
+// Errors
+pub(all) suberror ClockError {
+  InvalidInput(String, String)
+  CalibrationError(String)
+}
+
+// Types and methods
+#derive(@json.ToJson)
+pub struct Calibration {
+  model : ClockModel
+  drift_ppm : Double
+  matched_pulses : Int32
+  reference_only_pulses : Int32
+  device_only_pulses : Int32
+  rejected_ids : Array[String]
+  outlier_cutoff_ms : Double?
+  inlier_min_device_time_s : Double
+  inlier_max_device_time_s : Double
+}
+pub fn Calibration::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct ClockModel {
+  device_origin_s : Double
+  reference_origin_s : Double
+  rate : Double
+}
+pub fn ClockModel::apply(Self, Double) -> Double
+pub fn ClockModel::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct ErrorSummary {
+  median_ms : Double
+  max_ms : Double
+}
+pub fn ErrorSummary::to_json(Self) -> @json.Json
+
+pub struct Event {
+  pulse_id : String
+  time_s : Double
+  label : String
+}
+
+#derive(@json.ToJson)
+pub struct Holdout {
+  training_count : Int32
+  test_count : Int32
+  offset_only : ErrorSummary
+  offset_and_drift : ErrorSummary
+}
+pub fn Holdout::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct Verification {
+  matched_pulses : Int32
+  reference_only_pulses : Int32
+  device_only_pulses : Int32
+  interleaved : Holdout
+  final_fifth : Holdout
+}
+pub fn Verification::to_json(Self) -> @json.Json
+
+// Type aliases
+
+// Traits

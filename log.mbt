@@ -1,0 +1,129 @@
+///|
+pub struct Event {
+  pulse_id : String
+  time_s : Double
+  label : String
+}
+
+///|
+/// Parse a UTF-8 device log with required pulse_id and device_time_s columns.
+pub fn read_log(
+  input : String,
+  source~ : String = "input",
+) -> Array[Event] raise ClockError {
+  let rows = parse_csv(input, source)
+  guard !rows.is_empty() else {
+    raise InvalidInput(source, "Missing CSV header")
+  }
+  let columns : Map[String, Int32] = Map([])
+  for i, field in rows[0].fields.iter2() {
+    let name = field.trim().to_owned()
+    guard !name.is_empty() && !columns.contains(name) else {
+      raise InvalidInput(source, "Empty or duplicate CSV header: \{name}")
+    }
+    columns.set(name, i)
+  }
+  guard (columns.get("pulse_id"), columns.get("device_time_s"))
+    is (Some(id_col), Some(time_col)) else {
+    raise InvalidInput(
+      source, "CSV requires pulse_id and device_time_s columns",
+    )
+  }
+  let label_col = columns.get("event")
+  let known : Map[String, Int32] = Map([])
+  let events : Array[Event] = []
+  for row in rows[1:] {
+    let here = "\{source} line \{row.line}"
+    guard row.fields.length() == rows[0].fields.length() else {
+      raise InvalidInput(here, "Wrong number of CSV fields")
+    }
+    let pulse_id = row.fields[id_col].trim().to_owned()
+    let time_s = @string.parse_double(row.fields[time_col].trim()) catch {
+      _ => raise InvalidInput(here, "Invalid device_time_s")
+    }
+    guard time_s.is_finite() else {
+      raise InvalidInput(here, "device_time_s must be finite")
+    }
+    let label = match label_col {
+      Some(i) => row.fields[i]
+      None => ""
+    }
+    if pulse_id.is_empty() {
+      guard !label.trim().is_empty() else {
+        raise InvalidInput(
+          here, "An event with no pulse ID needs an event label",
+        )
+      }
+    } else {
+      guard !known.contains(pulse_id) else {
+        raise InvalidInput(here, "Duplicate pulse_id: \{pulse_id}")
+      }
+      known.set(pulse_id, row.line)
+    }
+    events.push({ pulse_id, time_s, label, })
+  }
+  events
+}
+
+///|
+priv struct TimedEvent {
+  aligned_s : Double
+  source : String
+  event : Event
+  order : Int32
+}
+
+///|
+/// Export both input logs on the reference clock, sorted by aligned time.
+pub fn timeline_csv(
+  reference : Array[Event],
+  device : Array[Event],
+  model : ClockModel,
+) -> String raise ClockError {
+  let events : Array[TimedEvent] = []
+  for event in reference {
+    events.push({
+      aligned_s: event.time_s,
+      source: "reference",
+      event,
+      order: events.length(),
+    })
+  }
+  for event in device {
+    let aligned_s = model.apply(event.time_s)
+    guard aligned_s.is_finite() else {
+      raise CalibrationError("Aligned time overflowed")
+    }
+    events.push({ aligned_s, source: "device", event, order: events.length(), })
+  }
+  events.sort_by((a, b) => {
+    let by_time = a.aligned_s.compare(b.aligned_s)
+    if by_time == 0 {
+      a.order.compare(b.order)
+    } else {
+      by_time
+    }
+  })
+  let out = StringBuilder()
+  out.write_string("aligned_time_s,source,device_time_s,pulse_id,event\n")
+  for row in events {
+    out.write_string("\{row.aligned_s},\{row.source},\{row.event.time_s},")
+    write_csv_text(out, row.event.pulse_id)
+    out.write_char(',')
+    write_csv_text(out, row.event.label)
+    out.write_char('\n')
+  }
+  out.to_string()
+}
+
+///|
+fn write_csv_text(out : StringBuilder, value : String) -> Unit {
+  out.write_char('"')
+  for ch in value {
+    if ch == '"' {
+      out.write_char('"')
+    }
+    out.write_char(ch)
+  }
+  out.write_char('"')
+}

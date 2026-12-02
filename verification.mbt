@@ -1,0 +1,97 @@
+///|
+#derive(ToJson)
+pub struct ErrorSummary {
+  median_ms : Double
+  max_ms : Double
+}
+
+///|
+#derive(ToJson)
+pub struct Holdout {
+  training_count : Int32
+  test_count : Int32
+  offset_only : ErrorSummary
+  offset_and_drift : ErrorSummary
+}
+
+///|
+#derive(ToJson)
+pub struct Verification {
+  matched_pulses : Int32
+  reference_only_pulses : Int32
+  device_only_pulses : Int32
+  interleaved : Holdout
+  final_fifth : Holdout
+}
+
+///|
+fn summarize_errors(errors : Array[Double]) -> ErrorSummary raise ClockError {
+  guard errors.iter().all(value => value.is_finite()) else {
+    raise CalibrationError("Validation error overflowed")
+  }
+  let median_ms = median(errors)
+  { median_ms, max_ms: errors[errors.length() - 1], }
+}
+
+///|
+fn evaluate(
+  training : Array[Pair],
+  test_set : Array[Pair],
+) -> Holdout raise ClockError {
+  let model = linear_fit(training)
+  let offset = median(training.map(pair => pair.reference_s - pair.device_s))
+  {
+    training_count: training.length(),
+    test_count: test_set.length(),
+    offset_only: summarize_errors(
+      test_set.map(pair => {
+        (pair.device_s - pair.reference_s + offset).abs() * 1_000.0
+      }),
+    ),
+    offset_and_drift: summarize_errors(
+      test_set.map(pair => {
+        (model.apply(pair.device_s) - pair.reference_s).abs() * 1_000.0
+      }),
+    ),
+  }
+}
+
+///|
+/// Compare constant-offset and ordinary linear fits on two held-out splits.
+pub fn verify(
+  reference : Array[Event],
+  device : Array[Event],
+) -> Verification raise ClockError {
+  let (pairs, reference_only_pulses, device_only_pulses) = pair_logs(
+    reference, device,
+  )
+  guard pairs.length() >= 8 else {
+    raise CalibrationError("Verification needs at least 8 shared pulses")
+  }
+  let interleaved_train : Array[Pair] = []
+  let interleaved_test : Array[Pair] = []
+  for i, pair in pairs.iter2() {
+    if i % 5 == 2 {
+      interleaved_test.push(pair)
+    } else {
+      interleaved_train.push(pair)
+    }
+  }
+  let cutoff = pairs.length() * 4 / 5
+  {
+    matched_pulses: pairs.length(),
+    reference_only_pulses,
+    device_only_pulses,
+    interleaved: evaluate(interleaved_train, interleaved_test),
+    final_fifth: evaluate(pairs[:cutoff].to_owned(), pairs[cutoff:].to_owned()),
+  }
+}
+
+///|
+pub extend ErrorSummary with ToJson::{to_json}
+
+///|
+pub extend Holdout with ToJson::{to_json}
+
+///|
+pub extend Verification with ToJson::{to_json}

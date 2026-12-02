@@ -1,0 +1,12 @@
+pulse_id,device_time_s,event
+p1,0,
+p2,10,
+p3,20,
+p4,30,
+p5,40,
+p6,50,
+p7,60,
+p8,70,
+p9,80,
+p10,90,
+,31.07,"current rose, phase A"
