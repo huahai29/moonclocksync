@@ -8,6 +8,8 @@ import {
 // Values
 pub fn calibrate(Array[Event], Array[Event]) -> Calibration raise ClockError
 
+pub fn calibrate_auto(Array[Event], Array[Event]) -> Calibration raise ClockError
+
 pub fn calibrate_piecewise(Array[Event], Array[Event]) -> Calibration raise ClockError
 
 pub fn read_log(String, source? : String) -> Array[Event] raise ClockError
@@ -24,6 +26,14 @@ pub(all) suberror ClockError {
 
 // Types and methods
 #derive(@json.ToJson)
+pub struct AnchorGap {
+  start_device_s : Double
+  end_device_s : Double
+  duration_s : Double
+}
+pub fn AnchorGap::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
 pub struct Calibration {
   model : ClockModel
   drift_ppm : Double
@@ -34,8 +44,26 @@ pub struct Calibration {
   outlier_cutoff_ms : Double?
   inlier_min_device_time_s : Double
   inlier_max_device_time_s : Double
+  coverage : CalibrationCoverage
+  auto_selection : ModelSelection?
 }
 pub fn Calibration::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct CalibrationCoverage {
+  usable_pulses : Int32
+  median_anchor_spacing_s : Double
+  largest_anchor_gap : AnchorGap
+  long_gap_threshold_s : Double?
+  long_gaps : Int32
+  device_rows_before : Int32
+  device_rows_after : Int32
+  device_rows_in_long_gaps : Int32
+  device_rows_in_knotted_region : Int32?
+  max_before_s : Double
+  max_after_s : Double
+}
+pub fn CalibrationCoverage::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
 pub struct ClockModel {
@@ -57,6 +85,7 @@ pub fn CorrectionKnot::to_json(Self) -> @json.Json
 #derive(@json.ToJson)
 pub struct ErrorSummary {
   median_ms : Double
+  p95_ms : Double
   max_ms : Double
 }
 pub fn ErrorSummary::to_json(Self) -> @json.Json
@@ -73,10 +102,22 @@ pub struct Holdout {
   test_count : Int32
   offset_only : ErrorSummary
   offset_and_drift : ErrorSummary
+  screened_linear : ErrorSummary?
+  screened_training_pulses : Int32?
+  tested_before_anchor_s : Double?
+  tested_after_anchor_s : Double?
   piecewise : ErrorSummary?
   piecewise_unavailable : String?
 }
 pub fn Holdout::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct ModelSelection {
+  selected_model : String
+  reason : String
+  validation : Verification?
+}
+pub fn ModelSelection::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
 pub struct Verification {
@@ -86,6 +127,7 @@ pub struct Verification {
   interleaved : Holdout
   final_fifth : Holdout
   middle_fifth : Holdout
+  first_fifth : Holdout
 }
 pub fn Verification::to_json(Self) -> @json.Json
 

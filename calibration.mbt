@@ -33,6 +33,8 @@ pub struct Calibration {
   outlier_cutoff_ms : Double?
   inlier_min_device_time_s : Double
   inlier_max_device_time_s : Double
+  coverage : CalibrationCoverage
+  auto_selection : ModelSelection?
 }
 
 ///|
@@ -43,10 +45,14 @@ priv struct Pair {
 }
 
 ///|
-fn pair_logs(
-  reference : Array[Event],
-  device : Array[Event],
-) -> (Array[Pair], Int32, Int32) {
+priv struct MatchedPulses {
+  pairs : Array[Pair]
+  reference_only : Int32
+  device_only : Int32
+}
+
+///|
+fn pair_logs(reference : Array[Event], device : Array[Event]) -> MatchedPulses {
   let by_id : Map[String, Double] = Map([])
   for event in reference {
     if !event.pulse_id.is_empty() {
@@ -66,7 +72,7 @@ fn pair_logs(
     }
   }
   pairs.sort_by((a, b) => a.reference_s.compare(b.reference_s))
-  (pairs, by_id.length() - pairs.length(), device_only)
+  { pairs, reference_only: by_id.length() - pairs.length(), device_only, }
 }
 
 ///|
@@ -171,24 +177,52 @@ fn screen_pairs(
 }
 
 ///|
-fn fit_screened(
-  pairs : Array[Pair],
-  piecewise : Bool,
-) -> (Array[Pair], ClockModel, Array[String], Double?) raise ClockError {
+priv struct ScreenedFit {
+  inliers : Array[Pair]
+  linear : ClockModel
+  rejected_ids : Array[String]
+  cutoff_ms : Double?
+}
+
+///|
+fn fit_screened(pairs : Array[Pair]) -> ScreenedFit raise ClockError {
   let (inliers, rejected_ids, cutoff_ms) = screen_pairs(pairs)
-  let baseline = linear_fit(inliers)
+  let linear = linear_fit(inliers)
   for i in 1..<inliers.length() {
     guard inliers[i - 1].device_s < inliers[i].device_s &&
       inliers[i - 1].reference_s < inliers[i].reference_s else {
       raise CalibrationError("Pulse order differs between device clocks")
     }
   }
-  let model = if piecewise {
-    fit_piecewise(inliers, baseline)
-  } else {
-    baseline
+  { inliers, linear, rejected_ids, cutoff_ms, }
+}
+
+///|
+fn build_calibration(
+  matched : MatchedPulses,
+  fitted : ScreenedFit,
+  model : ClockModel,
+  coverage : CalibrationCoverage,
+  device : Array[Event],
+  auto_selection : ModelSelection?,
+) -> Calibration raise ClockError {
+  let drift_ppm = (model.rate - 1.0) * 1_000_000.0
+  guard drift_ppm.is_finite() else {
+    raise CalibrationError("Clock drift overflowed")
   }
-  (inliers, model, rejected_ids, cutoff_ms)
+  {
+    model,
+    drift_ppm,
+    matched_pulses: matched.pairs.length(),
+    reference_only_pulses: matched.reference_only,
+    device_only_pulses: matched.device_only,
+    rejected_ids: fitted.rejected_ids,
+    outlier_cutoff_ms: fitted.cutoff_ms,
+    inlier_min_device_time_s: fitted.inliers[0].device_s,
+    inlier_max_device_time_s: fitted.inliers[fitted.inliers.length() - 1].device_s,
+    coverage: with_knot_coverage(coverage, model, device),
+    auto_selection,
+  }
 }
 
 ///|
@@ -197,27 +231,21 @@ fn calibrate_with(
   device : Array[Event],
   piecewise : Bool,
 ) -> Calibration raise ClockError {
-  let (pairs, reference_only_pulses, device_only_pulses) = pair_logs(
-    reference, device,
-  )
-  let (inliers, model, rejected_ids, outlier_cutoff_ms) = fit_screened(
-    pairs, piecewise,
-  )
-  let drift_ppm = (model.rate - 1.0) * 1_000_000.0
-  guard drift_ppm.is_finite() else {
-    raise CalibrationError("Clock drift overflowed")
+  let matched = pair_logs(reference, device)
+  let fitted = fit_screened(matched.pairs)
+  let model = if piecewise {
+    fit_piecewise(fitted.inliers, fitted.linear)
+  } else {
+    fitted.linear
   }
-  {
+  build_calibration(
+    matched,
+    fitted,
     model,
-    drift_ppm,
-    matched_pulses: pairs.length(),
-    reference_only_pulses,
-    device_only_pulses,
-    rejected_ids,
-    outlier_cutoff_ms,
-    inlier_min_device_time_s: inliers[0].device_s,
-    inlier_max_device_time_s: inliers[inliers.length() - 1].device_s,
-  }
+    coverage(fitted.inliers, device),
+    device,
+    None,
+  )
 }
 
 ///|

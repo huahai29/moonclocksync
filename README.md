@@ -24,7 +24,21 @@ moon run --target js cmd/main -- align reference.csv device.csv timeline.csv --p
 
 Piecewise calibration measures the median residual in each of 12 equal time windows, keeping windows with at least eight usable pulses. It needs at least three such windows. The report includes the resulting correction knots. The model interpolates between knots and extends the global rate past either end. Use the single-rate model for short logs or when extrapolation accuracy matters most.
 
-`verify` compares a fixed offset, an ordinary offset-and-drift fit, and the same piecewise model used by `align --piecewise`. It measures errors on three independently held-out sets, using every fifth pulse, the middle 20% as a simulated gap, and the final 20% as an extrapolation test. Errors are absolute differences between paired pulses in milliseconds. If there are too few populated windows, the report gives the reason and still returns the two baseline scores.
+### Automatic model selection
+
+Add `--auto` after the output path to select a model using the current recording's holdouts.
+
+```sh
+moon run --target js cmd/main -- align reference.csv device.csv timeline.csv --auto
+```
+
+Auto selects piecewise if its median and P95 match or improve on the screened linear fit in both interior holdouts and its P95 improves by at least 10% and 1 microsecond in at least one. Device rows outside the usable anchor interval also require compatible results from the corresponding first or last holdout and an extrapolation distance within that holdout's tested range. Otherwise it uses the screened linear fit. The JSON includes the choice, the reason, and the holdout scores when available. Auto uses those scores to choose a model for this recording. Independent recordings are needed to estimate accuracy on new data.
+
+Every alignment report includes the number of usable anchors, the largest gap and median anchor spacing, and the count and maximum distance of device rows before or after the anchor interval. It also counts device rows strictly inside gaps longer than five times the median spacing. Piecewise reports count device rows between the first and last correction knots. These diagnostics describe sampling coverage and are separate from measured holdout error.
+
+### Validation
+
+`verify` reports median, nearest-rank P95, and maximum absolute error in milliseconds. It independently holds out every fifth pulse, the middle 20%, the first 20%, and the last 20%. The first and last blocks exercise extrapolation in both directions. The screened linear and piecewise models use the same screened training anchors in each split, and all held-out pulses are scored. The ordinary fixed-offset and linear scores are also available as baselines. A split with too few populated windows reports why the piecewise score is unavailable.
 
 ## CSV contract
 
@@ -49,11 +63,14 @@ python scripts/fetch_ibl_pulses.py ibl-pulses
 moon run --target js cmd/main -- verify ibl-pulses/probe01.csv ibl-pulses/probe00.csv
 ```
 
-| Held-out data | Offset only, median / max | Offset and drift, median / max | Piecewise, median / max |
-| --- | --- | --- | --- |
-| Every fifth pulse (955) | 1.567 / 3.167 ms | 0.033 / 0.209 ms | 0.012 / 0.191 ms |
-| Middle fifth (955) | 0.633 / 1.267 ms | 0.027 / 0.065 ms | 0.011 / 0.039 ms |
-| Final fifth (955) | 3.033 / 3.500 ms | 0.062 / 0.300 ms | 0.065 / 0.296 ms |
+| Held-out data | Screened linear, median / P95 | Piecewise, median / P95 |
+| --- | --- | --- |
+| Every fifth pulse (955) | 0.033 / 0.179 ms | 0.012 / 0.066 ms |
+| Middle fifth (955) | 0.027 / 0.052 ms | 0.011 / 0.028 ms |
+| First fifth (954) | 0.076 / 0.132 ms | 0.037 / 0.093 ms |
+| Final fifth (955) | 0.062 / 0.281 ms | 0.065 / 0.277 ms |
+
+On this fixture, auto selects piecewise for the observed interval. Adding a device event beyond the final usable pulse selects linear because the piecewise median error increases on the final holdout.
 
 [IBL's synchronization implementation](https://docs.internationalbrainlab.org/_modules/ibllib/ephys/sync_probes.html) describes the arrays and the published time mappings. The figures above apply to this recording. The example CSVs in the repository are synthetic.
 

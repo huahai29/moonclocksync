@@ -58,22 +58,29 @@ fn load(path : String) -> Array[@clock.Event] raise @clock.ClockError {
 ///|
 let usage : String =
   #|MoonClockSync
-  #|  align REFERENCE.csv DEVICE.csv NEW_TIMELINE.csv [--piecewise]
+  #|  align REFERENCE.csv DEVICE.csv NEW_TIMELINE.csv [--piecewise|--auto]
   #|  verify REFERENCE.csv DEVICE.csv
+
+///|
+priv enum CalibrationMode {
+  Linear
+  Piecewise
+  Auto
+}
 
 ///|
 fn align(
   reference_path : String,
   device_path : String,
   output : String,
-  piecewise : Bool,
+  mode : CalibrationMode,
 ) -> Unit raise @clock.ClockError {
   let reference = load(reference_path)
   let device = load(device_path)
-  let calibration = if piecewise {
-    @clock.calibrate_piecewise(reference, device)
-  } else {
-    @clock.calibrate(reference, device)
+  let calibration = match mode {
+    Linear => @clock.calibrate(reference, device)
+    Piecewise => @clock.calibrate_piecewise(reference, device)
+    Auto => @clock.calibrate_auto(reference, device)
   }
   let timeline = @clock.timeline_csv(reference, device, calibration.model)
   let error = write_new(output, timeline)
@@ -86,9 +93,11 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
   match args {
     [] | ["-h"] | ["--help"] => println(usage)
     ["align", reference_path, device_path, output] =>
-      align(reference_path, device_path, output, false)
+      align(reference_path, device_path, output, Linear)
     ["align", reference_path, device_path, output, "--piecewise"] =>
-      align(reference_path, device_path, output, true)
+      align(reference_path, device_path, output, Piecewise)
+    ["align", reference_path, device_path, output, "--auto"] =>
+      align(reference_path, device_path, output, Auto)
     ["verify", reference_path, device_path] =>
       println(
         Json(@clock.verify(load(reference_path), load(device_path))).stringify(
