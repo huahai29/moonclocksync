@@ -265,3 +265,47 @@ test "coherent step jump after a gap does not count as tested extrapolation" {
     distance >= 290.0,
   )
 }
+
+///|
+test "frequency change across a long gap still catches jumps and preserves smooth curves" {
+  let curve = (t : Double) => 18.0 + t * 1.00004 + t * t * 0.00000025
+  let jump_time = (i : Int32) => {
+    if i < 384 {
+      i.to_double()
+    } else {
+      584.0 + (i - 384).to_double() * 5.0
+    }
+  }
+  let (ref_jump, dev_jump) = audit_logs(
+    480,
+    i => curve(jump_time(i)) + (if i >= 384 { 0.005 } else { 0.0 }),
+    jump_time,
+    device_rows=",1209,late event\n",
+  )
+  assert_eq(
+    verify(ref_jump, dev_jump).final_fifth.tested_after_anchor_s,
+    Some(0.0),
+  )
+  let auto = calibrate_auto(ref_jump, dev_jump)
+  assert_true(
+    auto.auto_selection is Some(sel) && sel.selected_model == "linear",
+  )
+
+  let fast_time = (i : Int32) => {
+    if i < 384 {
+      i.to_double()
+    } else {
+      584.0 + (i - 384).to_double() * 0.5
+    }
+  }
+  let (ref_smooth, dev_smooth) = audit_logs(
+    480,
+    i => curve(fast_time(i)),
+    fast_time,
+  )
+  let smooth_report = verify(ref_smooth, dev_smooth)
+  assert_true(
+    smooth_report.final_fifth.tested_after_anchor_s is Some(distance) &&
+    distance >= 245.0,
+  )
+}

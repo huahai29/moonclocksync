@@ -270,3 +270,20 @@ test "extrapolation guard zone matches candidate_bounds at floating-point bounda
   assert_eq(symmetric.report.reference.ambiguous, 1)
   assert_eq(symmetric.report.device.ambiguous, 1)
 }
+
+///|
+test "extrapolation guard band remains safe when candidate bounds overflow near Double max" {
+  let reference = EdgeTrace::from_pulse_times([-1.3e308, 0.0, 1.3e308, 1.35e308])
+  let device = EdgeTrace::from_pulse_times([-1.3e308, 0.0, 1.3e308])
+  let anchors = [
+    { reference_pulse: 1, device_pulse: 1, },
+    { reference_pulse: 2, device_pulse: 2, },
+  ]
+  let report = match_edges_configured(reference, device, anchors, 1.0, {
+      ..EdgeMatchingOptions::default(),
+      extrapolate_s: 1.3e308,
+      max_rate_ppm: Some(500000.0),
+    }).report
+  assert_eq(report.extrapolated_pairs, 0)
+  assert_eq(report.device.ambiguous, 1)
+}

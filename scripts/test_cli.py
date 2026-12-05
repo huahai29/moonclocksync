@@ -121,6 +121,26 @@ class CliTest(unittest.TestCase):
         self.assertIn("at least three pairs", bad.stderr)
         self.assertFalse(skipped.exists())
 
+    def test_apply_accepts_large_align_edges_report_over_8_mib(self):
+        report_path = self.work / "large-report.json"
+        interval = '{"first":{"reference_pulse":1,"device_pulse":1},"last":{"reference_pulse":2,"device_pulse":2},"reference_span_s":1,"device_span_s":1,"rate_ppm":0}'
+        intervals = ",".join([interval] * 65000)
+        payload = (
+            '{"matching":{"intervals":['
+            + intervals
+            + ']},"calibration":{"model":{"device_origin_s":0,"reference_origin_s":10,"rate":1,"correction_knots":[]}}}'
+        )
+        self.assertGreater(len(payload.encode("utf-8")), 8 * 1024 * 1024)
+        report_path.write_text(payload, encoding="utf-8")
+        events = self.emit("large-apply-device.csv", ["device_time_s", "event"], [(5.0, "mark")])
+        out = self.work / "large-applied.csv"
+        applied = self.json_cli("apply", report_path, events, out)
+        self.assertEqual(applied["applied_rows"], 1)
+        with out.open(encoding="utf-8", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(float(rows[0]["aligned_time_s"]), 15.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,21 +1,21 @@
 ///|
-extern "js" fn read_utf8(path : String) -> String =
-  #| (path) => {
+extern "js" fn read_utf8(path : String, limit_mib : Int32) -> String =
+  #| (path, limitMib) => {
   #|   try {
   #|     const fs = process.getBuiltinModule('node:fs');
   #|     const fd = fs.openSync(path, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
   #|     try {
   #|       const stat = fs.fstatSync(fd);
-  #|       const limit = 8 * 1024 * 1024;
+  #|       const limit = limitMib * 1024 * 1024;
   #|       if (!stat.isFile()) throw new Error('expected a regular file');
-  #|       if (stat.size > limit) throw new Error('input exceeds 8 MiB');
+  #|       if (stat.size > limit) throw new Error('input exceeds ' + limitMib + ' MiB');
   #|       let bytes = Buffer.allocUnsafe(stat.size + 1);
   #|       let size = 0;
   #|       for (;;) {
   #|         const count = fs.readSync(fd, bytes, size, bytes.length - size, null);
   #|         if (!count) break;
   #|         size += count;
-  #|         if (size > limit) throw new Error('input exceeds 8 MiB');
+  #|         if (size > limit) throw new Error('input exceeds ' + limitMib + ' MiB');
   #|         if (size === bytes.length) {
   #|           const grown = Buffer.allocUnsafe(Math.min(limit + 1, Math.max(size * 2, 4096)));
   #|           bytes.copy(grown, 0, 0, size);
@@ -58,8 +58,11 @@ extern "js" fn write_new(
 extern "js" fn print_error(message : String) -> Unit = "(message) => console.error(message)"
 
 ///|
-fn read_text(path : String) -> String raise @clock.ClockError {
-  let result = read_utf8(path)
+fn read_text(
+  path : String,
+  limit_mib~ : Int32 = 8,
+) -> String raise @clock.ClockError {
+  let result = read_utf8(path, limit_mib)
   guard result.strip_prefix("T") is Some(csv) else {
     raise @clock.InvalidInput(
       path,
@@ -113,8 +116,11 @@ fn parse_number(
 }
 
 ///|
-fn read_json(path : String) -> Json raise @clock.ClockError {
-  let text = read_text(path)
+fn read_json(
+  path : String,
+  limit_mib~ : Int32 = 8,
+) -> Json raise @clock.ClockError {
+  let text = read_text(path, limit_mib~)
   @json.parse(text[:], reject_duplicate_keys=true) catch {
     error => raise @clock.InvalidInput(path, "Invalid JSON: \{error}")
   }
@@ -300,7 +306,7 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
       { "matching": Json(result.report), "calibration": Json(calibration) }
     }
     ("apply", [model_path, device_path, output]) => {
-      let model = @clock.read_clock_model(read_json(model_path))
+      let model = @clock.read_clock_model(read_json(model_path, limit_mib=64))
       let device = @clock.read_device_log(
         read_text(device_path),
         source=device_path,

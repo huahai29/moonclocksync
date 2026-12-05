@@ -85,20 +85,109 @@ fn best_residual(
 }
 
 ///|
-fn boundary_rate(
+fn solve_3x3(
+  a : Array[Array[Double]],
+  b : Array[Double],
+) -> (Double, Double, Double)? {
+  let m = [
+    [a[0][0], a[0][1], a[0][2], b[0]],
+    [a[1][0], a[1][1], a[1][2], b[1]],
+    [a[2][0], a[2][1], a[2][2], b[2]],
+  ]
+  for col in 0..<3 {
+    let mut pivot = col
+    let mut best = m[col][col].abs()
+    for row in (col + 1)..<3 {
+      let cand = m[row][col].abs()
+      if cand > best {
+        best = cand
+        pivot = row
+      }
+    }
+    if !(best.is_finite() && best >= 1.0e-12) {
+      return None
+    }
+    if pivot != col {
+      let tmp = m[col]
+      m[col] = m[pivot]
+      m[pivot] = tmp
+    }
+    let diag = m[col][col]
+    for row in (col + 1)..<3 {
+      let factor = m[row][col] / diag
+      for k in col..<4 {
+        m[row][k] -= factor * m[col][k]
+      }
+    }
+  }
+  let x2 = m[2][3] / m[2][2]
+  let x1 = (m[1][3] - m[1][2] * x2) / m[1][1]
+  let x0 = (m[0][3] - m[0][1] * x1 - m[0][2] * x2) / m[0][0]
+  if x0.is_finite() && x1.is_finite() && x2.is_finite() {
+    Some((x0, x1, x2))
+  } else {
+    None
+  }
+}
+
+///|
+fn boundary_tangent(
   pairs : ArrayView[Pair],
   from_start : Bool,
   fallback : Double,
 ) -> Double {
-  let k = pairs.length().min(24)
+  let k = pairs.length().min(48)
   if k < 3 {
     return fallback
   }
   let slice = if from_start { pairs[:k] } else { pairs[pairs.length() - k:] }
-  let model = linear_fit(slice.to_owned()) catch {
-    CalibrationError(_) | InvalidInput(_, _) => return fallback
+  let linear_fallback = () => {
+    linear_fit(slice.to_owned()).rate catch {
+      CalibrationError(_) | InvalidInput(_, _) => fallback
+    }
   }
-  model.rate
+  if k < 6 {
+    return linear_fallback()
+  }
+  let edge = if from_start { slice[0] } else { slice[k - 1] }
+  let scale = (slice[k - 1].device_s - slice[0].device_s).abs()
+  guard scale > 0.0 && scale.is_finite() else { return linear_fallback() }
+  let mut s1 = 0.0
+  let mut s2 = 0.0
+  let mut s3 = 0.0
+  let mut s4 = 0.0
+  let mut y0 = 0.0
+  let mut y1 = 0.0
+  let mut y2 = 0.0
+  for pair in slice {
+    let u = (pair.device_s - edge.device_s) / scale
+    let y = pair.reference_s - edge.reference_s
+    if !(u.is_finite() && y.is_finite()) {
+      return linear_fallback()
+    }
+    let u2 = u * u
+    s1 += u
+    s2 += u2
+    s3 += u2 * u
+    s4 += u2 * u2
+    y0 += y
+    y1 += u * y
+    y2 += u2 * y
+  }
+  match
+    solve_3x3([[k.to_double(), s1, s2], [s1, s2, s3], [s2, s3, s4]], [
+      y0, y1, y2,
+    ]) {
+    Some((_, c1, _)) => {
+      let rate = c1 / scale
+      if rate.is_finite() && rate > 0.0 {
+        rate
+      } else {
+        linear_fallback()
+      }
+    }
+    None => linear_fallback()
+  }
 }
 
 ///|
@@ -128,6 +217,7 @@ fn walk_outward(
   let accepted : Array[Pair] = [anchor]
   let mut prev = anchor
   let mut fast_rate = anchor_rate
+  let mut last_dt : Double? = None
   let mut max_dist = 0.0
   for i, pair in clean_side.iter2() {
     let dist = (pair.device_s - anchor.device_s).abs()
@@ -136,20 +226,33 @@ fn walk_outward(
     if !(dist.is_finite() && dt.is_finite() && dr.is_finite()) {
       continue
     }
-    let continuous = if (dr - fast_rate * dt).abs() <= tolerance_s {
+    let is_gap = match last_dt {
+      None => true
+      Some(prev_dt) => dt.abs() > 2.0 * prev_dt.abs()
+    }
+    let mut used_bridge_rate : Double? = None
+    let continuous = if !is_gap && (dr - fast_rate * dt).abs() <= tolerance_s {
       true
     } else {
-      let prev_rate = boundary_rate(accepted[:], false, anchor_rate)
-      let next_rate = boundary_rate(clean_side[i:], true, prev_rate)
+      let prev_rate = if accepted.length() >= 6 {
+        boundary_tangent(accepted[:], false, anchor_rate)
+      } else {
+        anchor_rate
+      }
+      let next_rate = boundary_tangent(clean_side[i:], true, prev_rate)
       let bridge_err = (dr - 0.5 * (prev_rate + next_rate) * dt).abs()
+      used_bridge_rate = Some(next_rate)
       bridge_err <= tolerance_s && (next_rate - prev_rate).abs() <= 0.001
     }
     let residual = best_residual(fit, piecewise, pair)
     if continuous && residual <= tolerance_s.max(0.0005 * dist) {
       accepted.push(pair)
       prev = pair
+      last_dt = Some(dt)
       max_dist = max_dist.max(dist)
-      if accepted.length() >= 9 {
+      if used_bridge_rate is Some(rate) {
+        fast_rate = rate
+      } else if accepted.length() >= 9 {
         let base = accepted[accepted.length() - 9]
         let span_d = pair.device_s - base.device_s
         let span_r = pair.reference_s - base.reference_s
@@ -215,7 +318,7 @@ fn tested_distances(
   after_pairs.sort_by((a, b) => a.device_s.compare(b.device_s))
   let before_s = walk_outward(
     first_pair,
-    boundary_rate(fit.inliers[:], true, fit.linear.rate),
+    boundary_tangent(fit.inliers[:], true, fit.linear.rate),
     before_pairs,
     fit,
     piecewise,
@@ -224,7 +327,7 @@ fn tested_distances(
   )
   let after_s = walk_outward(
     last_pair,
-    boundary_rate(fit.inliers[:], false, fit.linear.rate),
+    boundary_tangent(fit.inliers[:], false, fit.linear.rate),
     after_pairs,
     fit,
     piecewise,

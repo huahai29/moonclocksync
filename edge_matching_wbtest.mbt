@@ -134,3 +134,17 @@ test "edge files reject nonmonotone pulse order and anchors outside the trace" {
   }
   assert_true(rejected)
 }
+
+///|
+test "single-column edge CSV rejects explicit quoted empty timestamps with line number" {
+  let bad_line = try {
+    ignore(read_edge_log("device_time_s\n0\n\"\"\n1\n2\n", source="edges.csv"))
+    ""
+  } catch {
+    InvalidInput(source, _) => source
+    _ => ""
+  }
+  assert_true(bad_line.contains("line 3"))
+  let with_blank_line = read_edge_log("device_time_s\n0\n\n1\n2\n")
+  assert_eq(with_blank_line.pulse_times.length(), 3)
+}

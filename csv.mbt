@@ -74,7 +74,7 @@ fn parse_csv(
           if selected {
             fields.push(text)
           }
-          let blank = column == 0 && text.trim().is_empty()
+          let blank = column == 0 && state != Closed && text.trim().is_empty()
           csv_row(rows, fields, column + 1, blank, row_line, source)
           if mask.is_empty() && rows.length() == 1 && !keep.is_empty() {
             mask = rows[0].fields.map(field => {
@@ -142,7 +142,7 @@ fn parse_csv(
     rows,
     fields,
     column + 1,
-    column == 0 && text.trim().is_empty(),
+    column == 0 && state != Closed && text.trim().is_empty(),
     row_line,
     source,
   )

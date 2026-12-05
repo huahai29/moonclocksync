@@ -354,7 +354,7 @@ fn extend_matching(
       tolerance,
       Some(bound),
     )
-    if expected_s.is_finite() && min_s.is_finite() {
+    if expected_s.is_finite() && !min_s.is_nan() {
       while r_scan_begin > 0 &&
             !(reference.times[r_scan_begin - 1] - start.r0 - expected_s < min_s) {
         r_scan_begin -= 1
@@ -371,7 +371,7 @@ fn extend_matching(
         Some(bound),
       )
       if expected_s.is_finite() &&
-        max_s.is_finite() &&
+        !max_s.is_nan() &&
         r_far - expected_s <= max_s {
         d_scan_begin -= 1
       } else {
@@ -386,7 +386,7 @@ fn extend_matching(
       tolerance,
       Some(bound),
     )
-    if expected_s.is_finite() && max_s.is_finite() {
+    if expected_s.is_finite() && !max_s.is_nan() {
       while r_scan_end < reference.times.length() &&
             reference.times[r_scan_end] - r_last - expected_s <= max_s {
         r_scan_end += 1
@@ -403,7 +403,7 @@ fn extend_matching(
         Some(bound),
       )
       if expected_s.is_finite() &&
-        min_s.is_finite() &&
+        !min_s.is_nan() &&
         !(r_far - expected_s < min_s) {
         d_scan_end += 1
       } else {
