@@ -1,0 +1,139 @@
+///|
+priv struct EdgeRecord {
+  pulse_number : Int32
+  time_s : Double
+  label : String
+}
+
+///|
+/// A log whose pulse numbers are implicit in the pulse rows.
+pub struct EdgeTrace {
+  priv records : Array[EdgeRecord]
+  priv pulse_times : Array[Double]
+}
+
+///|
+/// A trusted pair of one-based pulse numbers in the original edge logs.
+pub(all) struct PulseAnchor {
+  reference_pulse : Int32
+  device_pulse : Int32
+}
+
+///|
+/// Parse unnumbered pulse timestamps and optional ordinary event rows.
+pub fn read_edge_log(
+  input : String,
+  source~ : String = "edge log",
+) -> EdgeTrace raise ClockError {
+  let table = read_csv_table(input, source)
+  guard table.columns.get("device_time_s") is Some(time_col) else {
+    raise InvalidInput(source, "Edge CSV requires device_time_s")
+  }
+  let kind_col = table.columns.get("kind")
+  let label_col = table.columns.get("event")
+  let records : Array[EdgeRecord] = []
+  let pulse_times : Array[Double] = []
+  for row in table.rows {
+    let here = check_csv_row(row, table.width, source)
+    let time_s = read_timestamp(row.fields[time_col], here)
+    let label = match label_col {
+      Some(i) => row.fields[i]
+      None => ""
+    }
+    let kind = match kind_col {
+      Some(i) => row.fields[i].trim().to_owned()
+      None => "pulse"
+    }
+    let pulse_number = match kind {
+      "pulse" => {
+        let length = pulse_times.length()
+        guard length == 0 || time_s > pulse_times[length - 1] else {
+          raise InvalidInput(
+            here, "Pulse timestamps must be strictly increasing in file order",
+          )
+        }
+        pulse_times.push(time_s)
+        length + 1
+      }
+      "event" => {
+        guard !label.trim().is_empty() else {
+          raise InvalidInput(here, "An ordinary event needs a label")
+        }
+        0
+      }
+      _ => raise InvalidInput(here, "kind must be pulse or event")
+    }
+    records.push({ pulse_number, time_s, label, })
+  }
+  { records, pulse_times, }
+}
+
+///|
+fn read_pulse_number(
+  value : String,
+  field : String,
+  source : String,
+) -> Int32 raise ClockError {
+  let number = @string.parse_int(value.trim(), base=10) catch {
+    _ => raise InvalidInput(source, "\{field} must be a positive integer")
+  }
+  guard number > 0 else {
+    raise InvalidInput(source, "\{field} must be a positive integer")
+  }
+  number
+}
+
+///|
+pub fn read_pulse_anchors(
+  input : String,
+  source~ : String = "anchors",
+) -> Array[PulseAnchor] raise ClockError {
+  let table = read_csv_table(input, source)
+  guard (
+      table.columns.get("reference_pulse"),
+      table.columns.get("device_pulse"),
+    )
+    is (Some(reference_col), Some(device_col)) else {
+    raise InvalidInput(
+      source, "Anchor CSV requires reference_pulse and device_pulse",
+    )
+  }
+  let anchors : Array[PulseAnchor] = []
+  for row in table.rows {
+    let here = check_csv_row(row, table.width, source)
+    anchors.push({
+      reference_pulse: read_pulse_number(
+        row.fields[reference_col],
+        "reference_pulse",
+        here,
+      ),
+      device_pulse: read_pulse_number(
+        row.fields[device_col],
+        "device_pulse",
+        here,
+      ),
+    })
+  }
+  anchors
+}
+
+///|
+fn labeled_events(
+  trace : EdgeTrace,
+  matched_ids : Array[String],
+  side : String,
+) -> Array[Event] {
+  trace.records.map(row => {
+    let pulse_id = if row.pulse_number == 0 {
+      ""
+    } else {
+      let found = matched_ids[row.pulse_number - 1]
+      if found.is_empty() {
+        "\{side}-edge-\{row.pulse_number}"
+      } else {
+        found
+      }
+    }
+    { pulse_id, time_s: row.time_s, label: row.label, }
+  })
+}

@@ -44,7 +44,7 @@ extern "js" fn write_new(path : String, contents : String) -> String =
 extern "js" fn print_error(message : String) -> Unit = "(message) => console.error(message)"
 
 ///|
-fn load(path : String) -> Array[@clock.Event] raise @clock.ClockError {
+fn read_text(path : String) -> String raise @clock.ClockError {
   let result = read_utf8(path)
   guard result.strip_prefix("T") is Some(csv) else {
     raise @clock.InvalidInput(
@@ -52,7 +52,12 @@ fn load(path : String) -> Array[@clock.Event] raise @clock.ClockError {
       result.strip_prefix("E").unwrap_or(result[:]).to_owned(),
     )
   }
-  @clock.read_log(csv.to_owned(), source=path)
+  csv.to_owned()
+}
+
+///|
+fn load(path : String) -> Array[@clock.Event] raise @clock.ClockError {
+  @clock.read_log(read_text(path), source=path)
 }
 
 ///|
@@ -60,6 +65,8 @@ let usage : String =
   #|MoonClockSync
   #|  align REFERENCE.csv DEVICE.csv NEW_TIMELINE.csv [--piecewise|--auto]
   #|  verify REFERENCE.csv DEVICE.csv
+  #|  match-edges REFERENCE.csv DEVICE.csv ANCHORS.csv TOLERANCE_MS
+  #|  align-edges REFERENCE.csv DEVICE.csv ANCHORS.csv TOLERANCE_MS NEW_TIMELINE.csv [--piecewise|--auto]
 
 ///|
 priv enum CalibrationMode {
@@ -69,14 +76,24 @@ priv enum CalibrationMode {
 }
 
 ///|
+fn mode_from_args(
+  args : ArrayView[String],
+) -> CalibrationMode raise @clock.ClockError {
+  match args {
+    [] => Linear
+    ["--piecewise"] => Piecewise
+    ["--auto"] => Auto
+    _ => raise @clock.InvalidInput("arguments", usage)
+  }
+}
+
+///|
 fn align(
-  reference_path : String,
-  device_path : String,
+  reference : Array[@clock.Event],
+  device : Array[@clock.Event],
   output : String,
   mode : CalibrationMode,
-) -> Unit raise @clock.ClockError {
-  let reference = load(reference_path)
-  let device = load(device_path)
+) -> @clock.Calibration raise @clock.ClockError {
   let calibration = match mode {
     Linear => @clock.calibrate(reference, device)
     Piecewise => @clock.calibrate_piecewise(reference, device)
@@ -85,27 +102,61 @@ fn align(
   let timeline = @clock.timeline_csv(reference, device, calibration.model)
   let error = write_new(output, timeline)
   guard error.is_empty() else { raise @clock.InvalidInput(output, error) }
-  println(Json(calibration).stringify(indent=2))
+  calibration
+}
+
+///|
+fn match_edge_files(
+  reference : String,
+  device : String,
+  anchors : String,
+  tolerance : String,
+) -> @clock.EdgeMatch raise @clock.ClockError {
+  let tolerance_ms = @string.parse_double(tolerance[:]) catch {
+    _ =>
+      raise @clock.InvalidInput(
+        "tolerance_ms", "Expected a number in milliseconds",
+      )
+  }
+  @clock.match_edges(
+    @clock.read_edge_log(read_text(reference), source=reference),
+    @clock.read_edge_log(read_text(device), source=device),
+    @clock.read_pulse_anchors(read_text(anchors), source=anchors),
+    tolerance_ms,
+  )
 }
 
 ///|
 fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
-  match args {
-    [] | ["-h"] | ["--help"] => println(usage)
-    ["align", reference_path, device_path, output] =>
-      align(reference_path, device_path, output, Linear)
-    ["align", reference_path, device_path, output, "--piecewise"] =>
-      align(reference_path, device_path, output, Piecewise)
-    ["align", reference_path, device_path, output, "--auto"] =>
-      align(reference_path, device_path, output, Auto)
-    ["verify", reference_path, device_path] =>
-      println(
-        Json(@clock.verify(load(reference_path), load(device_path))).stringify(
-          indent=2,
-        ),
-      )
+  let report : Json = match args {
+    [] | ["-h"] | ["--help"] => {
+      println(usage)
+      return
+    }
+    ["align", reference, device, output, .. options] => {
+      let mode = mode_from_args(options)
+      Json(align(load(reference), load(device), output, mode))
+    }
+    ["verify", reference, device] =>
+      Json(@clock.verify(load(reference), load(device)))
+    ["match-edges", reference, device, anchors, tolerance] =>
+      Json(match_edge_files(reference, device, anchors, tolerance).report)
+    ["align-edges", reference, device, anchors, tolerance, output, .. options] => {
+      let mode = mode_from_args(options)
+      let result = match_edge_files(reference, device, anchors, tolerance)
+      let trusted = result.report.trusted_pairs
+      let inferred = result.report.inferred_pairs
+      guard trusted + inferred >= 3 else {
+        raise @clock.CalibrationError(
+          "Only \{trusted} trusted and \{inferred} inferred pairs. Alignment needs at least three pairs. Run match-edges for diagnostics.",
+        )
+      }
+      let calibration = align(result.reference, result.device, output, mode)
+      { "matching": Json(result.report), "calibration": Json(calibration) }
+    }
     _ => raise @clock.InvalidInput("arguments", usage)
   }
+  println(report.stringify(indent=2))
 }
 
 ///|

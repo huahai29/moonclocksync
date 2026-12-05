@@ -11,39 +11,20 @@ pub fn read_log(
   input : String,
   source~ : String = "input",
 ) -> Array[Event] raise ClockError {
-  let rows = parse_csv(input, source)
-  guard !rows.is_empty() else {
-    raise InvalidInput(source, "Missing CSV header")
-  }
-  let columns : Map[String, Int32] = Map([])
-  for i, field in rows[0].fields.iter2() {
-    let name = field.trim().to_owned()
-    guard !name.is_empty() && !columns.contains(name) else {
-      raise InvalidInput(source, "Empty or duplicate CSV header: \{name}")
-    }
-    columns.set(name, i)
-  }
-  guard (columns.get("pulse_id"), columns.get("device_time_s"))
+  let table = read_csv_table(input, source)
+  guard (table.columns.get("pulse_id"), table.columns.get("device_time_s"))
     is (Some(id_col), Some(time_col)) else {
     raise InvalidInput(
       source, "CSV requires pulse_id and device_time_s columns",
     )
   }
-  let label_col = columns.get("event")
+  let label_col = table.columns.get("event")
   let known : Map[String, Int32] = Map([])
   let events : Array[Event] = []
-  for row in rows[1:] {
-    let here = "\{source} line \{row.line}"
-    guard row.fields.length() == rows[0].fields.length() else {
-      raise InvalidInput(here, "Wrong number of CSV fields")
-    }
+  for row in table.rows {
+    let here = check_csv_row(row, table.width, source)
     let pulse_id = row.fields[id_col].trim().to_owned()
-    let time_s = @string.parse_double(row.fields[time_col].trim()) catch {
-      _ => raise InvalidInput(here, "Invalid device_time_s")
-    }
-    guard time_s.is_finite() else {
-      raise InvalidInput(here, "device_time_s must be finite")
-    }
+    let time_s = read_timestamp(row.fields[time_col], here)
     let label = match label_col {
       Some(i) => row.fields[i]
       None => ""

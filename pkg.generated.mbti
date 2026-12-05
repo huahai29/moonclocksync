@@ -12,7 +12,13 @@ pub fn calibrate_auto(Array[Event], Array[Event]) -> Calibration raise ClockErro
 
 pub fn calibrate_piecewise(Array[Event], Array[Event]) -> Calibration raise ClockError
 
+pub fn match_edges(EdgeTrace, EdgeTrace, Array[PulseAnchor], Double) -> EdgeMatch raise ClockError
+
+pub fn read_edge_log(String, source? : String) -> EdgeTrace raise ClockError
+
 pub fn read_log(String, source? : String) -> Array[Event] raise ClockError
+
+pub fn read_pulse_anchors(String, source? : String) -> Array[PulseAnchor] raise ClockError
 
 pub fn timeline_csv(Array[Event], Array[Event], ClockModel) -> String raise ClockError
 
@@ -82,6 +88,36 @@ pub struct CorrectionKnot {
 }
 pub fn CorrectionKnot::to_json(Self) -> @json.Json
 
+pub struct EdgeMatch {
+  reference : Array[Event]
+  device : Array[Event]
+  report : EdgeMatchReport
+}
+
+#derive(@json.ToJson)
+pub struct EdgeMatchCounts {
+  pulses : Int32
+  outside_anchor_span : Int32
+  no_candidate : Int32
+  ambiguous : Int32
+}
+pub fn EdgeMatchCounts::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct EdgeMatchReport {
+  tolerance_ms : Double
+  trusted_pairs : Int32
+  inferred_pairs : Int32
+  max_inferred_residual_ms : Double?
+  reference : EdgeMatchCounts
+  device : EdgeMatchCounts
+}
+pub fn EdgeMatchReport::to_json(Self) -> @json.Json
+
+pub struct EdgeTrace {
+  // private fields
+}
+
 #derive(@json.ToJson)
 pub struct ErrorSummary {
   median_ms : Double
@@ -118,6 +154,11 @@ pub struct ModelSelection {
   validation : Verification?
 }
 pub fn ModelSelection::to_json(Self) -> @json.Json
+
+pub(all) struct PulseAnchor {
+  reference_pulse : Int32
+  device_pulse : Int32
+}
 
 #derive(@json.ToJson)
 pub struct Verification {

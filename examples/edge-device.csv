@@ -1,0 +1,7 @@
+device_time_s,kind,event
+0,pulse,
+1,pulse,
+1.5,pulse,
+3,pulse,
+4,pulse,
+3.35,event,"current rose, phase A"

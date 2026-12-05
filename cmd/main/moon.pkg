@@ -1,6 +1,7 @@
 import {
   "huahai29/moonclocksync" @clock,
   "moonbitlang/core/env",
+  "moonbitlang/core/string",
 }
 
 pkgtype(kind: "executable")

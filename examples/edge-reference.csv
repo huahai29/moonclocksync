@@ -1,0 +1,7 @@
+device_time_s,kind,event
+100,pulse,
+101,pulse,
+102,pulse,
+103,pulse,
+104,pulse,
+103.2,event,command issued

@@ -82,4 +82,23 @@ moon run --target js cmd/main -- verify ibl-pulses/probe01.csv ibl-pulses/probe0
 
 在这次录制中，设备事件位于有效校准区间内时，自动模式选择分段模型。加入一条晚于最后一个有效脉冲的设备事件后，自动模式改用线性模型，因为分段模型在末段留出测试中的中位误差有所上升。表中数据仅对应这次真实录制，仓库中的示例 CSV 使用模拟数据。[IBL 同步实现与时间映射说明](https://docs.internationalbrainlab.org/_modules/ibllib/ephys/sync_probes.html)
 
+## 无编号脉冲配对
+
+两台设备只导出脉冲时间时，可以用 `match-edges` 先查看配对诊断，再用 `align-edges` 配对并生成时间轴。
+
+```sh
+moon run --target js cmd/main -- match-edges examples/edge-reference.csv examples/edge-device.csv examples/edge-anchors.csv 5
+moon run --target js cmd/main -- align-edges examples/edge-reference.csv examples/edge-device.csv examples/edge-anchors.csv 5 edge-timeline.csv
+```
+
+设备文件必填 `device_time_s`，单位为秒。省略 `kind` 列时，每条数据都是脉冲。有 `kind` 列时，用 `pulse` 表示脉冲，用 `event` 表示普通事件，并在 `event` 列填写该事件的标签。脉冲时间戳必须按文件顺序严格递增。普通事件可出现在任意行。
+
+锚点文件包含 `reference_pulse` 和 `device_pulse` 两列，填写至少两组已确认来自同一物理事件的脉冲序号。序号从 1 开始，只计脉冲行。两列均须严格递增。上面命令中的 `5` 是基准时钟上的配对容差，单位为毫秒。
+
+工具用相邻锚点在各自区间内估算时钟关系，只有参考端和设备端互为唯一候选时才分配共同 ID。锚点范围以外的脉冲、区间内无候选的脉冲和存在候选冲突的脉冲分别计数。这些记录仍保留在时间轴里，使用带设备侧前缀的 ID。配对报告中的最大残差是相对于锚点估算的偏差，可以用来检查匹配容差。校准精度另由校准报告和留出测试衡量。规则脉冲可能因时钟漂移产生周期错位，宜在整个待配对区间布置可靠锚点，并按采集抖动选取容差。
+
+`align-edges` 至少需要三对脉冲，成功后同时输出 `matching` 和 `calibration` 两部分 JSON。可以在输出路径后加 `--piecewise` 或 `--auto`。如果当前配对太少，`match-edges` 仍会输出配对诊断。
+
+对上文的 IBL 数据做故障注入后，基准端删除了 44 个脉冲，设备端删除了 60 个脉冲，并加入 22 个误触发和 16 个重复触发。首末两个真实脉冲对作为锚点，使用 5 ms 容差，工具保留了 4,654 对正确配对，其中 4,652 对由工具推断。逐对与原始配对核对，错配为 0。结果对应这一次录制和这组注入条件。
+
 CSV 解析的状态机改编自采用 MIT 许可证的 moonplacement 项目。[moonplacement](https://github.com/huahai29/moonplacement)
