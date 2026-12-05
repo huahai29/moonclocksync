@@ -1,12 +1,12 @@
 # MoonClockSync
 
-MoonClockSync aligns two device logs after a test run. Use a controller log as the reference and map a second device's timestamps onto it, then read the command and measured response on one timeline.
+MoonClockSync 用于在测试结束后离线对齐两台设备的日志。以控制器日志为基准，把另一台设备的时间戳映射到同一条时间轴，就能对照查看控制命令和实测响应。
 
-The calibration, pulse matching, CSV processing, and verification run in MoonBit. The CLI uses the JavaScript target and Node.js for file I/O. It works offline with no runtime packages.
+时钟校准、同步脉冲匹配、CSV 处理和误差验证均由 MoonBit 实现。命令行工具使用 JavaScript 编译目标，并通过 Node.js 读写文件。工具可离线运行，无需安装第三方依赖包。
 
-## Run
+## 快速开始
 
-Use the [MoonBit SDK](https://www.moonbitlang.com/download/) and Node.js 22.3 or later. The example contains synthetic controller and current-sensor events.
+安装 [MoonBit SDK](https://www.moonbitlang.com/download/) 和 Node.js 22.3 或更高版本。仓库中的示例用模拟数据展示控制器命令和电流传感器响应。
 
 ```sh
 moon run --target js cmd/main -- align examples/reference.csv examples/device.csv timeline.csv
@@ -14,64 +14,72 @@ moon run --target js cmd/main -- verify examples/reference.csv examples/device.c
 moon test --target js
 ```
 
-`align` writes the timeline to a new path on a local filesystem that supports hard links. It prints a JSON report with the model, estimated drift in ppm, pulse counts, rejected IDs, the outlier cutoff, and the observed calibration interval. An existing output file is protected. Invalid input or a failed calibration exits with status 2 and reports the problem on stderr.
+`align` 将时间轴写入新文件，输出位置所在的本地文件系统需要支持硬链接。命令会在标准输出中打印 JSON 报告，其中包括校准模型、估算的时钟漂移（ppm）、脉冲计数、剔除的脉冲 ID、异常值阈值和有效校准区间。已有输出文件会受到保护。输入无效或校准失败时，命令以状态码 2 退出，并向标准错误输出报告原因。
 
-`align` uses a single clock rate by default. To model gradual changes in drift, add `--piecewise` after the output path.
+### 分段校准
+
+`align` 默认使用恒定时钟速率的线性模型。如果日志中的时钟漂移随时间缓慢变化，可以在输出路径后加上 `--piecewise`。
 
 ```sh
 moon run --target js cmd/main -- align reference.csv device.csv timeline.csv --piecewise
 ```
 
-Piecewise calibration measures the median residual in each of 12 equal time windows, keeping windows with at least eight usable pulses. It needs at least three such windows. The report includes the resulting correction knots. The model interpolates between knots and extends the global rate past either end. Use the single-rate model for short logs or when extrapolation accuracy matters most.
+分段校准将有效校准区间等分为 12 个时间窗口，对其中至少有 8 个可用脉冲的窗口计算残差中位数。至少需要 3 个符合条件的窗口。报告会列出用于修正的节点。模型在节点间插值，并在两端沿用全局时钟速率。日志较短或主要关注外推精度时，可以使用线性模型。
 
-### Automatic model selection
+### 自动选择模型
 
-Add `--auto` after the output path to select a model using the current recording's holdouts.
+在输出路径后加上 `--auto`，工具会根据当前录制的留出测试结果选择模型。
 
 ```sh
 moon run --target js cmd/main -- align reference.csv device.csv timeline.csv --auto
 ```
 
-Auto selects piecewise if its median and P95 match or improve on the screened linear fit in both interior holdouts and its P95 improves by at least 10% and 1 microsecond in at least one. Device rows outside the usable anchor interval also require compatible results from the corresponding first or last holdout and an extrapolation distance within that holdout's tested range. Otherwise it uses the screened linear fit. The JSON includes the choice, the reason, and the holdout scores when available. Auto uses those scores to choose a model for this recording. Independent recordings are needed to estimate accuracy on new data.
+自动模式会在以下条件同时满足时选择分段模型。
 
-Every alignment report includes the number of usable anchors, the largest gap and median anchor spacing, and the count and maximum distance of device rows before or after the anchor interval. It also counts device rows strictly inside gaps longer than five times the median spacing. Piecewise reports count device rows between the first and last correction knots. These diagnostics describe sampling coverage and are separate from measured holdout error.
+- 在两组区间内留出测试中，分段模型的中位误差和 P95 误差均不高于剔除异常脉冲后的线性模型。
+- 至少有一组区间内测试的 P95 误差降幅达到 10%，且绝对降幅达到 1 微秒。
+- 如果有设备记录落在有效同步锚点区间之外，对应的首段或末段测试也要满足中位误差和 P95 的比较要求，且实际外推距离在该组测试覆盖的范围内。
 
-### Validation
+其余情况使用剔除异常脉冲后的线性模型。JSON 报告会给出模型选择、理由，以及可用的留出测试结果。这些结果用于为本次录制选模型。评估模型在新数据上的精度需要独立录制的数据。
 
-`verify` reports median, nearest-rank P95, and maximum absolute error in milliseconds. It independently holds out every fifth pulse, the middle 20%, the first 20%, and the last 20%. The first and last blocks exercise extrapolation in both directions. The screened linear and piecewise models use the same screened training anchors in each split, and all held-out pulses are scored. The ordinary fixed-offset and linear scores are also available as baselines. A split with too few populated windows reports why the piecewise score is unavailable.
+每份对齐报告都会列出有效锚点数、最大锚点间隔、锚点间隔中位数，以及位于锚点区间之前或之后的设备记录数和最大外推距离。报告还会统计严格落在长缺口内部的设备记录数。长缺口指相邻锚点间距超过锚点间隔中位数的 5 倍。使用分段模型时，报告也会统计首末修正节点之间的设备记录数。这些指标描述同步采样的覆盖范围，留出测试则单独报告实测误差。
 
-## CSV contract
+### 误差验证
 
-| Column | Meaning |
+`verify` 报告绝对误差的中位数、按最近秩法计算的 P95 和最大值，单位为毫秒。工具分别执行四组留出测试：每 5 个脉冲留出 1 个、留出中间 20%、留出开头 20% 和留出末尾 20%。开头和末尾两组用于验证两个方向的外推表现。
+
+在每组测试中，线性模型和分段模型使用同一组经过异常筛选的训练锚点，所有留出的脉冲都计入误差。报告也提供固定时差校正和未经异常筛选的普通线性拟合结果，作为基线。可用窗口太少时，报告会解释该组分段结果为何无法计算。
+
+## CSV 输入格式
+
+| 字段 | 含义 |
 | --- | --- |
-| `pulse_id` | The same identifier on both devices means the same physical event. Each nonempty ID must be unique within its own log. |
-| `device_time_s` | A finite number of seconds on the device's own clock. |
-| `event` | Optional label. An ordinary event has an empty pulse ID and a nonempty label. |
+| `pulse_id` | 两台设备中相同的 ID 代表同一个物理同步事件。每份日志中的非空 ID 必须唯一。 |
+| `device_time_s` | 设备本地时钟的时间值，单位为秒，必须为有限数值。 |
+| `event` | 可选的事件标签。普通事件的 `pulse_id` 留空，且需要填写事件标签。 |
 
-Header order can vary. Additional columns are ignored. Quoted fields, UTF-8 BOM, CRLF, and LF are supported. Each input may contain up to 100,000 rows and 8 MiB. Pulse IDs present on one device still appear in the timeline. Only matched IDs contribute to calibration. The timeline preserves each event's original timestamp and source, and sorts by calibrated time.
+表头字段可以按任意顺序排列，工具会忽略其他字段。支持带引号的字段、UTF-8 BOM、CRLF 和 LF。每份输入最多支持 100,000 行、8 MiB。只在一台设备中出现的脉冲也会保留在时间轴中，模型拟合使用两台设备共有的脉冲。输出按校准后的时间排序，并保留每条记录的原始时间戳和来源。
 
-`align` needs at least three shared pulses with distinct timestamps. With at least six matches, it estimates the initial rate from the median slope of disjoint early/late pairs, screens residuals with a median-absolute-deviation threshold of at least 1 ms, then refits the inliers. With three to five matches, it uses the linear fit directly. `verify` needs at least eight shared pulses.
+`align` 至少需要 3 个时间戳互异的共有脉冲。匹配到至少 6 个脉冲时，工具将靠前和靠后的脉冲配成互不重叠的点对，以点对斜率的中位数作为初始时钟速率，再使用基于中位数绝对偏差（MAD）的阈值筛选残差。该阈值最低为 1 ms，筛选后使用有效脉冲重新拟合。匹配到 3 至 5 个脉冲时，直接进行线性拟合。`verify` 至少需要 8 个共有脉冲。
 
-Use one uninterrupted timebase per file. A clock reset or variable-rate drift can require separate intervals. Estimates beyond the shared pulse interval are extrapolations. The calibration can quantify agreement between recorded pulse times. Device- or channel-specific acquisition latency requires separate measurement.
+每份文件应使用同一条连续的时间基准。发生时钟重置或时钟速率明显变化时，可能需要分区间处理。超出共有脉冲区间的时间估计属于外推。校准可以衡量记录中同步脉冲的对齐程度。设备或测量通道自身的采集延迟需要另行测量。
 
-## Real-data acceptance
+## 真实数据验收
 
-[International Brain Laboratory session ZM_2240, 2020-01-21/001](https://ibl.flatironinstitute.org/public/mainenlab/Subjects/ZM_2240/2020-01-21/001/raw_ephys_data/) includes 4,774 rising-edge pulses recorded on channel 6 by each of two probes, spanning about 79.5 minutes. Assign IDs in time order after checking the pairing against IBL's published probe-to-session mappings. Keep the original per-probe times as the inputs. Reproduce the fixture and the holdout report with Python 3.10 or later and the MoonBit CLI. The fetch script uses the published mappings to confirm the pulse correspondence and exports the original device times.
+验收数据来自国际脑实验室（IBL）的 ZM_2240 录制。两支探头各自在 6 号通道记录了 4,774 个上升沿，覆盖约 79.5 分钟。下载脚本使用 IBL 公布的探头到录制时钟映射核对配对关系，再按时间顺序分配脉冲 ID，并导出各探头原始时间戳。使用 Python 3.10 或更高版本和 MoonBit 命令行即可复现这组数据的留出测试。[原始数据](https://ibl.flatironinstitute.org/public/mainenlab/Subjects/ZM_2240/2020-01-21/001/raw_ephys_data/)
 
 ```sh
 python scripts/fetch_ibl_pulses.py ibl-pulses
 moon run --target js cmd/main -- verify ibl-pulses/probe01.csv ibl-pulses/probe00.csv
 ```
 
-| Held-out data | Screened linear, median / P95 | Piecewise, median / P95 |
+| 留出数据 | 筛选后的线性模型（中位数 / P95） | 分段模型（中位数 / P95） |
 | --- | --- | --- |
-| Every fifth pulse (955) | 0.033 / 0.179 ms | 0.012 / 0.066 ms |
-| Middle fifth (955) | 0.027 / 0.052 ms | 0.011 / 0.028 ms |
-| First fifth (954) | 0.076 / 0.132 ms | 0.037 / 0.093 ms |
-| Final fifth (955) | 0.062 / 0.281 ms | 0.065 / 0.277 ms |
+| 每 5 个留 1 个（955 个） | 0.033 / 0.179 ms | 0.012 / 0.066 ms |
+| 中间 20%（955 个） | 0.027 / 0.052 ms | 0.011 / 0.028 ms |
+| 开头 20%（954 个） | 0.076 / 0.132 ms | 0.037 / 0.093 ms |
+| 末尾 20%（955 个） | 0.062 / 0.281 ms | 0.065 / 0.277 ms |
 
-On this fixture, auto selects piecewise for the observed interval. Adding a device event beyond the final usable pulse selects linear because the piecewise median error increases on the final holdout.
+在这次录制中，设备事件位于有效校准区间内时，自动模式选择分段模型。加入一条晚于最后一个有效脉冲的设备事件后，自动模式改用线性模型，因为分段模型在末段留出测试中的中位误差有所上升。表中数据仅对应这次真实录制，仓库中的示例 CSV 使用模拟数据。[IBL 同步实现与时间映射说明](https://docs.internationalbrainlab.org/_modules/ibllib/ephys/sync_probes.html)
 
-[IBL's synchronization implementation](https://docs.internationalbrainlab.org/_modules/ibllib/ephys/sync_probes.html) describes the arrays and the published time mappings. The figures above apply to this recording. The example CSVs in the repository are synthetic.
-
-The CSV state machine was adapted from [moonplacement](https://github.com/huahai29/moonplacement) under the MIT license.
+CSV 解析的状态机改编自采用 MIT 许可证的 moonplacement 项目。[moonplacement](https://github.com/huahai29/moonplacement)
