@@ -239,3 +239,34 @@ test "read_device_log accepts event-only CSVs and requires pulse_id or event" {
   }
   assert_true(rejected)
 }
+
+///|
+test "extrapolation guard zone matches candidate_bounds at floating-point boundaries" {
+  let anchors = [
+    { reference_pulse: 1, device_pulse: 1, },
+    { reference_pulse: 2, device_pulse: 2, },
+  ]
+  let ref1 = EdgeTrace::from_pulse_times([-20.0, 0.0, 0.54, 0.54050054])
+  let dev1 = EdgeTrace::from_pulse_times([-20.0, 0.0, 0.54])
+  for horizon in [0.54, 0.5400000000000001] {
+    let matched = match_edges_configured(ref1, dev1, anchors, 0.5, {
+      ..EdgeMatchingOptions::default(),
+      extrapolate_s: horizon,
+      max_rate_ppm: Some(1.0),
+    })
+    assert_eq(matched.report.extrapolated_pairs, 0)
+    assert_eq(matched.report.device.ambiguous, 1)
+    assert_eq(matched.report.reference.ambiguous, 1)
+  }
+
+  let ref2 = EdgeTrace::from_pulse_times([-20.0, 0.0, 0.54])
+  let dev2 = EdgeTrace::from_pulse_times([-20.0, 0.0, 0.54, 0.54050054])
+  let symmetric = match_edges_configured(ref2, dev2, anchors, 0.5, {
+    ..EdgeMatchingOptions::default(),
+    extrapolate_s: 0.54,
+    max_rate_ppm: Some(1.0),
+  })
+  assert_eq(symmetric.report.extrapolated_pairs, 0)
+  assert_eq(symmetric.report.reference.ambiguous, 1)
+  assert_eq(symmetric.report.device.ambiguous, 1)
+}

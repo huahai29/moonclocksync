@@ -230,3 +230,38 @@ test "tested distances preserve smooth nonlinear drift horizons" {
     distance >= 195.0,
   )
 }
+
+///|
+test "coherent step jump after a gap does not count as tested extrapolation" {
+  let gap_time = (i : Int32) => {
+    (if i >= 384 { 200.0 } else { 0.0 }) + i.to_double()
+  }
+  for jump_s in [0.5, 0.005] {
+    let (ref_jumped, dev_jumped) = audit_logs(
+      480,
+      i => curved_reference(i) + (if i >= 384 { jump_s } else { 0.0 }),
+      gap_time,
+      device_rows=",733,event after jump\n",
+    )
+    let report = verify(ref_jumped, dev_jumped)
+    assert_eq(report.final_fifth.tested_after_anchor_s, Some(0.0))
+    let auto = calibrate_auto(ref_jumped, dev_jumped)
+    assert_true(
+      auto.auto_selection is Some(sel) && sel.selected_model == "linear",
+    )
+  }
+
+  let (ref_clean, dev_clean) = audit_logs(
+    480,
+    i => {
+      let t = gap_time(i)
+      18.0 + t * 1.00004 + t * t * 0.00000025
+    },
+    gap_time,
+  )
+  let clean_report = verify(ref_clean, dev_clean)
+  assert_true(
+    clean_report.final_fifth.tested_after_anchor_s is Some(distance) &&
+    distance >= 290.0,
+  )
+}

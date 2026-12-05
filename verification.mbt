@@ -85,24 +85,107 @@ fn best_residual(
 }
 
 ///|
+fn boundary_rate(
+  pairs : ArrayView[Pair],
+  from_start : Bool,
+  fallback : Double,
+) -> Double {
+  let k = pairs.length().min(24)
+  if k < 3 {
+    return fallback
+  }
+  let slice = if from_start { pairs[:k] } else { pairs[pairs.length() - k:] }
+  let model = linear_fit(slice.to_owned()) catch {
+    CalibrationError(_) | InvalidInput(_, _) => return fallback
+  }
+  model.rate
+}
+
+///|
+fn walk_outward(
+  anchor : Pair,
+  anchor_rate : Double,
+  side_pairs : Array[Pair],
+  fit : ScreenedFit,
+  piecewise : ClockModel?,
+  tolerance_s : Double,
+  screened_ids : Map[String, Bool]?,
+) -> Double {
+  if side_pairs.is_empty() {
+    return 0.0
+  }
+  guard screened_ids is Some(ids) else {
+    let mut max_dist = 0.0
+    for pair in side_pairs {
+      let dist = (pair.device_s - anchor.device_s).abs()
+      if dist.is_finite() && best_residual(fit, piecewise, pair) <= tolerance_s {
+        max_dist = max_dist.max(dist)
+      }
+    }
+    return max_dist
+  }
+  let clean_side = side_pairs.filter(pair => ids.contains(pair.id))
+  let accepted : Array[Pair] = [anchor]
+  let mut prev = anchor
+  let mut fast_rate = anchor_rate
+  let mut max_dist = 0.0
+  for i, pair in clean_side.iter2() {
+    let dist = (pair.device_s - anchor.device_s).abs()
+    let dt = pair.device_s - prev.device_s
+    let dr = pair.reference_s - prev.reference_s
+    if !(dist.is_finite() && dt.is_finite() && dr.is_finite()) {
+      continue
+    }
+    let continuous = if (dr - fast_rate * dt).abs() <= tolerance_s {
+      true
+    } else {
+      let prev_rate = boundary_rate(accepted[:], false, anchor_rate)
+      let next_rate = boundary_rate(clean_side[i:], true, prev_rate)
+      let bridge_err = (dr - 0.5 * (prev_rate + next_rate) * dt).abs()
+      bridge_err <= tolerance_s && (next_rate - prev_rate).abs() <= 0.001
+    }
+    let residual = best_residual(fit, piecewise, pair)
+    if continuous && residual <= tolerance_s.max(0.0005 * dist) {
+      accepted.push(pair)
+      prev = pair
+      max_dist = max_dist.max(dist)
+      if accepted.length() >= 9 {
+        let base = accepted[accepted.length() - 9]
+        let span_d = pair.device_s - base.device_s
+        let span_r = pair.reference_s - base.reference_s
+        if span_d != 0.0 {
+          let slope = span_r / span_d
+          if slope.is_finite() && slope > 0.0 {
+            fast_rate = slope
+          }
+        }
+      }
+    }
+  }
+  max_dist
+}
+
+///|
 /// A holdout pulse contributes to the tested distance only when its observed
-/// time is consistent with the calibration curve and joint local screening.
-/// Every pulse still contributes to the error scores below.
+/// time is consistent with the calibration curve, joint local screening, and
+/// step continuity across gaps. Every pulse still contributes to error scores.
 fn tested_distances(
   fit : ScreenedFit,
   piecewise : ClockModel?,
   test_set : Array[Pair],
   options : CalibrationOptions,
 ) -> (Double, Double) {
-  let first = fit.inliers[0].device_s
-  let last = fit.inliers[fit.inliers.length() - 1].device_s
+  let first_pair = fit.inliers[0]
+  let last_pair = fit.inliers[fit.inliers.length() - 1]
+  let first = first_pair.device_s
+  let last = last_pair.device_s
   if test_set
     .iter()
     .all(pair => pair.device_s >= first && pair.device_s <= last) {
     return (0.0, 0.0)
   }
-  let first_ref = fit.inliers[0].reference_s
-  let last_ref = fit.inliers[fit.inliers.length() - 1].reference_s
+  let first_ref = first_pair.reference_s
+  let last_ref = last_pair.reference_s
   let tolerance_s = fit.cutoff_ms.unwrap_or(options.outlier_floor_ms) / 1_000.0
   let combined = fit.inliers.copy()
   for pair in test_set {
@@ -119,31 +202,35 @@ fn tested_distances(
   } catch {
     CalibrationError(_) | InvalidInput(_, _) => None
   }
-  let mut before_s = 0.0
-  let mut after_s = 0.0
+  let before_pairs : Array[Pair] = []
+  let after_pairs : Array[Pair] = []
   for pair in test_set {
-    let before = first - pair.device_s
-    let after = pair.device_s - last
-    if !(before.is_finite() && after.is_finite()) {
-      continue
-    }
-    let residual = best_residual(fit, piecewise, pair)
-    let distance_out = before.max(after).max(0.0)
-    let accepted = match screened_ids {
-      Some(ids) =>
-        ids.contains(pair.id) &&
-        residual <= tolerance_s.max(0.01 * distance_out)
-      None => residual <= tolerance_s
-    }
-    if accepted {
-      if before > 0.0 && pair.reference_s < first_ref {
-        before_s = before_s.max(before)
-      }
-      if after > 0.0 && pair.reference_s > last_ref {
-        after_s = after_s.max(after)
-      }
+    if pair.device_s < first && pair.reference_s < first_ref {
+      before_pairs.push(pair)
+    } else if pair.device_s > last && pair.reference_s > last_ref {
+      after_pairs.push(pair)
     }
   }
+  before_pairs.sort_by((a, b) => b.device_s.compare(a.device_s))
+  after_pairs.sort_by((a, b) => a.device_s.compare(b.device_s))
+  let before_s = walk_outward(
+    first_pair,
+    boundary_rate(fit.inliers[:], true, fit.linear.rate),
+    before_pairs,
+    fit,
+    piecewise,
+    tolerance_s,
+    screened_ids,
+  )
+  let after_s = walk_outward(
+    last_pair,
+    boundary_rate(fit.inliers[:], false, fit.linear.rate),
+    after_pairs,
+    fit,
+    piecewise,
+    tolerance_s,
+    screened_ids,
+  )
   (before_s, after_s)
 }
 
