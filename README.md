@@ -14,7 +14,7 @@ moon run --target js cmd/main -- verify examples/reference.csv examples/device.c
 moon test --target js
 ```
 
-`align` 将时间轴写入新文件，输出位置所在的本地文件系统需要支持硬链接。命令会在标准输出中打印 JSON 报告，其中包括校准模型、估算的时钟漂移（ppm）、脉冲计数、剔除的脉冲 ID、异常值阈值和有效校准区间。已有输出文件会受到保护。输入无效或校准失败时，命令以状态码 2 退出，并向标准错误输出报告原因。
+`align` 将时间轴写入新文件，默认要求输出位置所在的本地文件系统支持硬链接。命令会在标准输出中打印 JSON 报告，其中包括校准模型、估算的时钟漂移（ppm）、脉冲计数、剔除的脉冲 ID、异常值阈值和有效校准区间。已有输出文件会受到保护。输入无效或校准失败时，命令以状态码 2 退出，并向标准错误输出报告原因。
 
 ### 分段校准
 
@@ -49,6 +49,44 @@ moon run --target js cmd/main -- align reference.csv device.csv timeline.csv --a
 `verify` 报告绝对误差的中位数、按最近秩法计算的 P95 和最大值，单位为毫秒。工具分别执行四组留出测试：每 5 个脉冲留出 1 个、留出中间 20%、留出开头 20% 和留出末尾 20%。开头和末尾两组用于验证两个方向的外推表现。
 
 在每组测试中，线性模型和分段模型使用同一组经过异常筛选的训练锚点，所有留出的脉冲都计入误差。报告也提供固定时差校正和未经异常筛选的普通线性拟合结果，作为基线。某个基线失败时，该分数省略，并以对应的 `*_unavailable` 字段说明原因，其他分数和留出组继续报告。MoonBit 库中，这两个基线分数在 0.5.0 起为可选值。筛选后拟合失败由 `screened_unavailable` 说明，可用窗口太少等分段计算失败由 `piecewise_unavailable` 说明。用于估计已测试外推距离的脉冲还必须在训练拟合的异常阈值内。
+
+## 自定义校准参数与模型复用
+
+`align`、`verify`、`align-edges` 和 `verify-edges` 支持 `--config 配置.json`。选项可以放在子命令后的任意位置。路径以 `--` 开头时，可在路径前用 `--` 结束选项解析。
+
+| JSON 字段 | 默认值 | 含义 |
+| --- | --- | --- |
+| `mad_multiplier` | 6 | MAD 异常筛选倍率 |
+| `outlier_floor_ms` | 1 | 异常判断的最低阈值（毫秒） |
+| `window_count` | 自动 | 等时窗口数上限，显式设置范围为 3–96 |
+| `min_window_pulses` | 8 | 每个窗口所需的最少脉冲数 |
+| `long_gap_multiplier` | 5 | 长缺口阈值相对于锚点间隔中位数的倍率 |
+| `auto_min_p95_ratio` | 0.1 | 自动选择分段模型所需的最小相对 P95 降幅 |
+| `auto_min_p95_ms` | 0.001 | 自动选择分段模型所需的最小绝对 P95 降幅（毫秒） |
+| `local_end_rates` | false | 首端和末端分别采用各自相邻两节点的速率外推 |
+
+例如，把 `{"outlier_floor_ms":0.2,"min_window_pulses":5}` 保存为 `config.json`，可以执行以下命令。启用局部端点速率后，留出测试也使用该策略。区间外推时，先比较首段和末段的留出结果。
+
+```sh
+moon run --target js cmd/main -- align --config config.json reference.csv device.csv timeline.csv --auto > alignment.json
+moon run --target js cmd/main -- apply alignment.json another-device.csv converted.csv
+moon run --target js cmd/main -- --version
+```
+
+`apply` 可读取独立模型 JSON 或 `align`、`align-edges` 生成的完整报告。输入设备文件使用同一设备时钟和标准 CSV 格式。输出只包含转换后的设备记录，不重新拟合。MoonBit 库提供 `Event::new`、`EdgeTrace::from_pulse_times` 和 `ClockModel::invert`，也支持通过 `FromJson` 读取经校验的模型。
+
+在不支持硬链接的文件系统上，可以显式加 `--portable-output`。硬链接不可用时，工具会以独占方式复制，已有文件仍受保护。复制过程可能被其他程序看到。
+
+## 开发验证
+
+```sh
+moon check --target js
+moon test --target js
+moon test --target wasm-gc -p huahai29/moonclocksync
+python scripts/test_cli.py
+```
+
+推送和拉取请求会在 GitHub Actions 的 Linux 和 Windows 环境运行上述检查。CLI 使用 Node.js，核心库可单独用 Native 或 Wasm GC 目标检查。
 
 ## CSV 输入格式
 
@@ -98,6 +136,16 @@ moon run --target js cmd/main -- align-edges examples/edge-reference.csv example
 工具用相邻锚点在各自区间内估算时钟关系，只有参考端和设备端互为唯一候选时才分配共同 ID。锚点范围以外的脉冲、区间内无候选的脉冲和存在候选冲突的脉冲分别计数。这些记录仍保留在时间轴里，使用带设备侧前缀的 ID。配对报告中的最大残差是相对于锚点估算的偏差，可以用来检查匹配容差。校准精度另由校准报告和留出测试衡量。规则脉冲可能因时钟漂移产生周期错位，宜在整个待配对区间布置可靠锚点，并按采集抖动选取容差。
 
 `align-edges` 至少需要三对脉冲，成功后同时输出 `matching` 和 `calibration` 两部分 JSON。可以在输出路径后加 `--piecewise` 或 `--auto`。如果当前配对太少，`match-edges` 仍会输出配对诊断。
+
+配对报告的 `intervals` 列出每组相邻可信锚点的时间跨度和估算 ppm。可用 `--max-rate-ppm` 输入独立测得的最大绝对速率误差，检查锚点并收窄搜索范围。已知速率界限时，可加 `--refine`，用首轮通过物理范围校验、双方唯一且残差较小的配对细分区间。第二轮只有在保留首轮全部配对时才会采用。
+
+`--extrapolate-s` 接受最多尝试向锚点外匹配多少秒，要求同时提供 `--max-rate-ppm`。实际搜索距离还受相邻可信锚点区间跨度限制，报告单独列出 `extrapolated_pairs`。速率界限需要来自设备规格或独立测量。周期脉冲仍需靠可信锚点消除整周期错位。
+
+```sh
+moon run --target js cmd/main -- verify-edges reference-edges.csv device-edges.csv anchors.csv 5 --max-rate-ppm 50 --refine
+```
+
+`verify-edges` 在配对后运行留出验证，至少需要 8 对脉冲。留出误差度量的是这些配对下的时间校准效果。
 
 对上文的 IBL 数据做故障注入后，基准端删除了 44 个脉冲，设备端删除了 60 个脉冲，并加入 22 个误触发和 16 个重复触发。首末两个真实脉冲对作为锚点，使用 5 ms 容差，工具保留了 4,654 对正确配对，其中 4,652 对由工具推断。逐对与原始配对核对，错配为 0。结果对应这一次录制和这组注入条件。
 

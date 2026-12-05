@@ -6,12 +6,32 @@ pub struct Event {
 }
 
 ///|
+pub fn Event::new(
+  time_s : Double,
+  pulse_id~ : String = "",
+  label~ : String = "",
+) -> Event raise ClockError {
+  let pulse_id = pulse_id.trim().to_owned()
+  guard time_s.is_finite() else {
+    raise InvalidInput("device_time_s", "Expected a finite number")
+  }
+  guard !pulse_id.is_empty() || !label.trim().is_empty() else {
+    raise InvalidInput(
+      "event", "An event with no pulse ID needs an event label",
+    )
+  }
+  { time_s, pulse_id, label, }
+}
+
+///|
 /// Parse a UTF-8 device log with required pulse_id and device_time_s columns.
 pub fn read_log(
   input : String,
   source~ : String = "input",
 ) -> Array[Event] raise ClockError {
-  let table = read_csv_table(input, source)
+  let table = read_csv_table(input, source, [
+    "pulse_id", "device_time_s", "event",
+  ])
   guard (table.columns.get("pulse_id"), table.columns.get("device_time_s"))
     is (Some(id_col), Some(time_col)) else {
     raise InvalidInput(
@@ -99,6 +119,13 @@ pub fn timeline_csv(
 
 ///|
 fn write_csv_text(out : StringBuilder, value : String) -> Unit {
+  if !(value.contains(",") ||
+    value.contains("\"") ||
+    value.contains("\r") ||
+    value.contains("\n")) {
+    out.write_string(value)
+    return
+  }
   out.write_char('"')
   for ch in value {
     if ch == '"' {

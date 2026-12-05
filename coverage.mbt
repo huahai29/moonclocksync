@@ -50,6 +50,7 @@ fn inside_gap(gaps : Array[AnchorGap], time_s : Double) -> Bool {
 fn coverage(
   inliers : Array[Pair],
   device : Array[Event],
+  options : CalibrationOptions,
 ) -> CalibrationCoverage raise ClockError {
   let spacings = Array::makei(inliers.length() - 1, i => {
     inliers[i + 1].device_s - inliers[i].device_s
@@ -64,8 +65,8 @@ fn coverage(
     end_device_s: inliers[1].device_s,
     duration_s: spacings[0],
   }
-  let spacing = median(spacings)
-  let threshold = spacing * 5.0
+  let spacing = median_in_place(spacings)
+  let threshold = spacing * options.long_gap_multiplier
   let long_gaps : Array[AnchorGap] = []
   for i in 1..<inliers.length() {
     let start_device_s = inliers[i - 1].device_s

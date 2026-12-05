@@ -17,6 +17,8 @@ pub struct EdgeMatchReport {
   trusted_pairs : Int32
   inferred_pairs : Int32
   max_inferred_residual_ms : Double?
+  extrapolated_pairs : Int32
+  intervals : Array[EdgeInterval]
   reference : EdgeMatchCounts
   device : EdgeMatchCounts
 }
@@ -72,71 +74,130 @@ priv struct CandidateWindow {
 priv struct InferredPairs {
   mut count : Int32
   mut max_residual_s : Double
+  mut promoted_residual_s : Double
 }
 
 ///|
-/// Scan ordered windows in O(reference pulses + device pulses). A difference
-/// array counts how many device windows cover each reference pulse.
+pub(all) struct EdgeMatchingOptions {
+  refine : Bool
+  extrapolate_s : Double
+  max_rate_ppm : Double?
+}
+
+///|
+pub fn EdgeMatchingOptions::default() -> EdgeMatchingOptions {
+  { refine: false, extrapolate_s: 0.0, max_rate_ppm: None, }
+}
+
+///|
+#derive(ToJson)
+pub struct EdgeInterval {
+  first : PulseAnchor
+  last : PulseAnchor
+  reference_span_s : Double
+  device_span_s : Double
+  rate_ppm : Double?
+}
+
+///|
+pub extend EdgeInterval with ToJson::{to_json}
+
+///|
+priv struct MatchInterval {
+  r_begin : Int32
+  r_end : Int32
+  d_begin : Int32
+  d_end : Int32
+  r0 : Double
+  d0 : Double
+  r_span : Double
+  d_span : Double
+  bracketed : Bool
+}
+
+///|
+/// Scan ordered candidate windows without building a Cartesian candidate list.
 fn match_interval(
   reference : MatchSide,
   device : MatchSide,
-  first : PulseAnchor,
-  last : PulseAnchor,
-  tolerance_s : Double,
+  area : MatchInterval,
+  tolerance : Double,
+  bound : Double?,
   inferred : InferredPairs,
-) -> Unit raise ClockError {
-  // Trusted anchors are one-based. Interior ranges use zero-based indexes.
-  let r_begin = first.reference_pulse
-  let r_end = last.reference_pulse - 1
-  let d_begin = first.device_pulse
-  let d_end = last.device_pulse - 1
-  let r0 = reference.times[r_begin - 1]
-  let d0 = device.times[d_begin - 1]
-  let r_span = reference.times[r_end] - r0
-  let d_span = device.times[d_end] - d0
-  guard r_span.is_finite() && d_span.is_finite() else {
-    raise CalibrationError("Trusted anchor interval overflowed")
-  }
-  let coverage = Array::make(r_end - r_begin + 1, 0)
+  promote : Array[PulseAnchor],
+  promote_refined : Bool,
+) -> Unit {
+  let coverage = Array::make(area.r_end - area.r_begin + 1, 0)
   let windows : Array[CandidateWindow] = []
-  let mut lower = r_begin
-  let mut upper = r_begin
-  for d in d_begin..<d_end {
-    let expected_s = (device.times[d] - d0) / d_span * r_span
-    while lower < r_end &&
-          reference.times[lower] - r0 - expected_s < -tolerance_s {
+  let mut lower = area.r_begin
+  let mut upper = area.r_begin
+  for d in area.d_begin..<area.d_end {
+    let delta = device.times[d] - area.d0
+    let expected_s = delta / area.d_span * area.r_span
+    let (min_s, max_s) = match bound {
+      None => (-tolerance, tolerance)
+      Some(limit) => {
+        let spread = delta.abs() * limit
+        let earliest = delta - spread
+        let latest = delta + spread
+        if area.bracketed {
+          let remaining = area.d_span - delta
+          let from_end = area.r_span - remaining
+          let width = remaining * limit
+          (
+            earliest.max(from_end - width) - expected_s - tolerance,
+            latest.min(from_end + width) - expected_s + tolerance,
+          )
+        } else {
+          (earliest - expected_s - tolerance, latest - expected_s + tolerance)
+        }
+      }
+    }
+    while lower < area.r_end &&
+          reference.times[lower] - area.r0 - expected_s < min_s {
       lower += 1
     }
     upper = upper.max(lower)
-    while upper < r_end &&
-          reference.times[upper] - r0 - expected_s <= tolerance_s {
+    while upper < area.r_end &&
+          reference.times[upper] - area.r0 - expected_s <= max_s {
       upper += 1
     }
     windows.push({ first: lower, past: upper, expected_s, })
-    coverage[lower - r_begin] += 1
-    coverage[upper - r_begin] -= 1
+    coverage[lower - area.r_begin] += 1
+    coverage[upper - area.r_begin] -= 1
   }
-  let mut previous = 0
-  for r in 0..<(r_end - r_begin) {
-    previous += coverage[r]
-    coverage[r] = previous
+  let mut count = 0
+  for r in 0..<(area.r_end - area.r_begin) {
+    count += coverage[r]
+    coverage[r] = count
   }
-  for index, window in windows.iter2() {
+  for j, window in windows.iter2() {
     let candidates = window.past - window.first
     if candidates == 0 {
       device.no_candidate += 1
-    } else if candidates == 1 && coverage[window.first - r_begin] == 1 {
+    } else if candidates == 1 && coverage[window.first - area.r_begin] == 1 {
       let r = window.first
-      set_pair(reference, device, r, index + d_begin)
-      inferred.count += 1
-      let residual_s = (reference.times[r] - r0 - window.expected_s).abs()
-      inferred.max_residual_s = inferred.max_residual_s.max(residual_s)
+      let d = area.d_begin + j
+      let residual = (reference.times[r] - area.r0 - window.expected_s).abs()
+      if residual <= tolerance {
+        set_pair(reference, device, r, d)
+        inferred.count += 1
+        inferred.max_residual_s = inferred.max_residual_s.max(residual)
+        if promote_refined && residual <= tolerance * 0.25 {
+          promote.push({ reference_pulse: r + 1, device_pulse: d + 1, })
+          inferred.promoted_residual_s = inferred.promoted_residual_s.max(
+            residual,
+          )
+        }
+      } else {
+        device.ambiguous += 1
+      }
     } else {
       device.ambiguous += 1
     }
   }
-  for r in r_begin..<r_end {
-    if coverage[r - r_begin] == 0 {
+  for r in area.r_begin..<area.r_end {
+    if coverage[r - area.r_begin] == 0 {
       reference.no_candidate += 1
     } else if reference.ids[r].is_empty() {
       reference.ambiguous += 1
@@ -145,26 +206,169 @@ fn match_interval(
 }
 
 ///|
+fn bracket(
+  reference : MatchSide,
+  device : MatchSide,
+  first : PulseAnchor,
+  last : PulseAnchor,
+) -> MatchInterval raise ClockError {
+  let r0 = reference.times[first.reference_pulse - 1]
+  let d0 = device.times[first.device_pulse - 1]
+  let r_span = reference.times[last.reference_pulse - 1] - r0
+  let d_span = device.times[last.device_pulse - 1] - d0
+  guard r_span.is_finite() && d_span.is_finite() else {
+    raise CalibrationError("Trusted anchor interval overflowed")
+  }
+  {
+    r_begin: first.reference_pulse,
+    r_end: last.reference_pulse - 1,
+    d_begin: first.device_pulse,
+    d_end: last.device_pulse - 1,
+    r0,
+    d0,
+    r_span,
+    d_span,
+    bracketed: true,
+  }
+}
+
+///|
+fn run_intervals(
+  reference : MatchSide,
+  device : MatchSide,
+  anchors : Array[PulseAnchor],
+  tolerance : Double,
+  bound : Double?,
+  promote : Array[PulseAnchor],
+  refine : Bool,
+) -> InferredPairs raise ClockError {
+  let inferred = { count: 0, max_residual_s: 0.0, promoted_residual_s: 0.0, }
+  for i, anchor in anchors.iter2() {
+    set_pair(
+      reference,
+      device,
+      anchor.reference_pulse - 1,
+      anchor.device_pulse - 1,
+    )
+    if i > 0 {
+      let area = bracket(reference, device, anchors[i - 1], anchor)
+      match_interval(
+        reference, device, area, tolerance, bound, inferred, promote, refine,
+      )
+    }
+  }
+  inferred
+}
+
+///|
+fn extend_matching(
+  reference : MatchSide,
+  device : MatchSide,
+  trusted : Array[PulseAnchor],
+  tolerance : Double,
+  bound : Double,
+  horizon : Double,
+  inferred : InferredPairs,
+) -> (Int32, Int32) raise ClockError {
+  let first = trusted[0]
+  let index = trusted.length() - 1
+  let last = trusted[index]
+  let start = bracket(reference, device, first, trusted[1])
+  let ending = bracket(reference, device, trusted[index - 1], last)
+  let before_limit = horizon.min(start.r_span).min(start.d_span)
+  let after_limit = horizon.min(ending.r_span).min(ending.d_span)
+  let mut r_begin = first.reference_pulse - 1
+  let mut d_begin = first.device_pulse - 1
+  let mut r_end = last.reference_pulse
+  let mut d_end = last.device_pulse
+  let r_last = reference.times[r_end - 1]
+  let d_last = device.times[d_end - 1]
+  while r_begin > 0 && start.r0 - reference.times[r_begin - 1] <= before_limit {
+    r_begin -= 1
+  }
+  while d_begin > 0 && start.d0 - device.times[d_begin - 1] <= before_limit {
+    d_begin -= 1
+  }
+  while r_end < reference.times.length() &&
+        reference.times[r_end] - r_last <= after_limit {
+    r_end += 1
+  }
+  while d_end < device.times.length() &&
+        device.times[d_end] - d_last <= after_limit {
+    d_end += 1
+  }
+  let before = {
+    ..start,
+    r_begin,
+    d_begin,
+    r_end: first.reference_pulse - 1,
+    d_end: first.device_pulse - 1,
+    bracketed: false,
+  }
+  let after = {
+    ..ending,
+    r_begin: last.reference_pulse,
+    d_begin: last.device_pulse,
+    r_end,
+    d_end,
+    r0: r_last,
+    d0: d_last,
+    bracketed: false,
+  }
+  for area in [before, after] {
+    match_interval(
+      reference,
+      device,
+      area,
+      tolerance,
+      Some(bound),
+      inferred,
+      [],
+      false,
+    )
+  }
+  (
+    r_begin + reference.times.length() - r_end,
+    d_begin + device.times.length() - d_end,
+  )
+}
+
+///|
 fn MatchSide::counts(
   self : MatchSide,
-  first : Int32,
-  last : Int32,
+  outside_anchor_span : Int32,
 ) -> EdgeMatchCounts {
   {
     pulses: self.times.length(),
-    outside_anchor_span: first - 1 + self.times.length() - last,
+    outside_anchor_span,
     no_candidate: self.no_candidate,
     ambiguous: self.ambiguous,
   }
 }
 
 ///|
-/// Match only mutually unique candidates between trusted anchor pairs.
 pub fn match_edges(
   reference : EdgeTrace,
   device : EdgeTrace,
   anchors : Array[PulseAnchor],
   tolerance_ms : Double,
+) -> EdgeMatch raise ClockError {
+  match_edges_configured(
+    reference,
+    device,
+    anchors,
+    tolerance_ms,
+    EdgeMatchingOptions::default(),
+  )
+}
+
+///|
+pub fn match_edges_configured(
+  reference : EdgeTrace,
+  device : EdgeTrace,
+  anchors : Array[PulseAnchor],
+  tolerance_ms : Double,
+  options : EdgeMatchingOptions,
 ) -> EdgeMatch raise ClockError {
   let tolerance_s = tolerance_ms / 1_000.0
   guard tolerance_ms.is_finite() && tolerance_s > 0.0 else {
@@ -172,13 +376,33 @@ pub fn match_edges(
       "tolerance_ms", "Expected a finite positive tolerance in milliseconds",
     )
   }
+  guard options.extrapolate_s.is_finite() && options.extrapolate_s >= 0.0 else {
+    raise InvalidInput(
+      "extrapolate_s", "Expected a finite nonnegative duration",
+    )
+  }
+  let bound = options.max_rate_ppm.map(ppm => ppm / 1_000_000.0)
+  if bound is Some(limit) {
+    guard limit > 0.0 && limit < 1.0 else {
+      raise InvalidInput(
+        "max_rate_ppm", "Expected a value between 0 and 1000000",
+      )
+    }
+  } else if options.refine || options.extrapolate_s > 0.0 {
+    raise InvalidInput(
+      "max_rate_ppm", "Refinement and extrapolation require a known clock rate bound",
+    )
+  }
   guard anchors.length() >= 2 else {
     raise InvalidInput(
       "anchors", "At least two trusted pulse pairs are required",
     )
   }
+  let ref_side = MatchSide::new(reference.pulse_times)
+  let dev_side = MatchSide::new(device.pulse_times)
   let mut previous_reference = 0
   let mut previous_device = 0
+  let intervals : Array[EdgeInterval] = []
   for i, anchor in anchors.iter2() {
     let r = anchor.reference_pulse
     let d = anchor.device_pulse
@@ -197,30 +421,101 @@ pub fn match_edges(
     }
     previous_reference = r
     previous_device = d
-  }
-  let ref_side = MatchSide::new(reference.pulse_times)
-  let dev_side = MatchSide::new(device.pulse_times)
-  let inferred = { count: 0, max_residual_s: 0.0, }
-  for i, anchor in anchors.iter2() {
-    set_pair(
-      ref_side,
-      dev_side,
-      anchor.reference_pulse - 1,
-      anchor.device_pulse - 1,
-    )
     if i > 0 {
-      match_interval(
-        ref_side,
-        dev_side,
-        anchors[i - 1],
-        anchor,
-        tolerance_s,
-        inferred,
-      )
+      let area = bracket(ref_side, dev_side, anchors[i - 1], anchor)
+      if bound is Some(limit) {
+        guard (area.r_span - area.d_span).abs() <=
+          area.d_span * limit + 2.0 * tolerance_s else {
+          raise InvalidInput(
+            "anchors",
+            "Trusted interval \{i} exceeds the supplied clock rate bound",
+          )
+        }
+      }
+      let ppm = (area.r_span / area.d_span - 1.0) * 1_000_000.0
+      intervals.push({
+        first: anchors[i - 1],
+        last: anchor,
+        reference_span_s: area.r_span,
+        device_span_s: area.d_span,
+        rate_ppm: if ppm.is_finite() {
+          Some(ppm)
+        } else {
+          None
+        },
+      })
+    }
+  }
+  let promoted : Array[PulseAnchor] = []
+  let original = run_intervals(
+    ref_side,
+    dev_side,
+    anchors,
+    tolerance_s,
+    bound,
+    promoted,
+    options.refine,
+  )
+  let (ref_side, dev_side, inferred) = if promoted.is_empty() {
+    (ref_side, dev_side, original)
+  } else {
+    let refined_ref = MatchSide::new(reference.pulse_times)
+    let refined_dev = MatchSide::new(device.pulse_times)
+    let combined = anchors.copy()
+    for anchor in promoted {
+      combined.push(anchor)
+    }
+    combined.sort_by_key(anchor => anchor.reference_pulse)
+    let second = run_intervals(
+      refined_ref,
+      refined_dev,
+      combined,
+      tolerance_s,
+      bound,
+      [],
+      false,
+    )
+    second.count += promoted.length()
+    second.max_residual_s = second.max_residual_s.max(
+      original.promoted_residual_s,
+    )
+    // Spare a well-supported first pass from losing pairs in a narrower pass.
+    let mut preserved = true
+    for i, id in dev_side.ids.iter2() {
+      if !id.is_empty() && id != refined_dev.ids[i] {
+        preserved = false
+        break
+      }
+    }
+    if preserved && second.count >= original.count {
+      (refined_ref, refined_dev, second)
+    } else {
+      (ref_side, dev_side, original)
     }
   }
   let first = anchors[0]
   let last = anchors[anchors.length() - 1]
+  let interior_count = inferred.count
+  let (outside_reference, outside_device) = if bound is Some(limit) &&
+    options.extrapolate_s > 0.0 {
+    extend_matching(
+      ref_side,
+      dev_side,
+      anchors,
+      tolerance_s,
+      limit,
+      options.extrapolate_s,
+      inferred,
+    )
+  } else {
+    (
+      first.reference_pulse -
+      1 +
+      reference.pulse_times.length() -
+      last.reference_pulse,
+      first.device_pulse - 1 + device.pulse_times.length() - last.device_pulse,
+    )
+  }
   {
     reference: labeled_events(reference, ref_side.ids, "reference"),
     device: labeled_events(device, dev_side.ids, "device"),
@@ -228,13 +523,15 @@ pub fn match_edges(
       tolerance_ms,
       trusted_pairs: anchors.length(),
       inferred_pairs: inferred.count,
+      extrapolated_pairs: inferred.count - interior_count,
       max_inferred_residual_ms: if inferred.count == 0 {
         None
       } else {
-        Some(inferred.max_residual_s * 1_000.0)
+        Some((inferred.max_residual_s * 1_000.0).min(tolerance_ms))
       },
-      reference: ref_side.counts(first.reference_pulse, last.reference_pulse),
-      device: dev_side.counts(first.device_pulse, last.device_pulse),
+      intervals,
+      reference: ref_side.counts(outside_reference),
+      device: dev_side.counts(outside_device),
     },
   }
 }

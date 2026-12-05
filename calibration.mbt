@@ -12,10 +12,23 @@ pub struct ClockModel {
   reference_origin_s : Double
   rate : Double
   correction_knots : ReadOnlyArray[CorrectionKnot]
+  start_rate : Double?
+  end_rate : Double?
 }
 
 ///|
 pub fn ClockModel::apply(self : ClockModel, time_s : Double) -> Double {
+  let knots = self.correction_knots
+  if !knots.is_empty() {
+    let first = knots[0]
+    let last = knots[knots.length() - 1]
+    if time_s < first.device_time_s && self.start_rate is Some(rate) {
+      return knot_image(self, first) + (time_s - first.device_time_s) * rate
+    }
+    if time_s > last.device_time_s && self.end_rate is Some(rate) {
+      return knot_image(self, last) + (time_s - last.device_time_s) * rate
+    }
+  }
   self.reference_origin_s +
   (time_s - self.device_origin_s) * self.rate +
   interpolate_correction(self.correction_knots, time_s)
@@ -52,19 +65,30 @@ priv struct MatchedPulses {
 }
 
 ///|
-fn pair_logs(reference : Array[Event], device : Array[Event]) -> MatchedPulses {
+fn pair_logs(
+  reference : Array[Event],
+  device : Array[Event],
+) -> MatchedPulses raise ClockError {
   let by_id : Map[String, Double] = Map([])
   for event in reference {
     if !event.pulse_id.is_empty() {
+      guard !by_id.contains(event.pulse_id) else {
+        raise InvalidInput("reference", "Duplicate pulse_id: \{event.pulse_id}")
+      }
       by_id.set(event.pulse_id, event.time_s)
     }
   }
   let pairs : Array[Pair] = []
   let mut device_only = 0
+  let device_ids : Map[String, Bool] = Map([])
   for event in device {
     if event.pulse_id.is_empty() {
       continue
     }
+    guard !device_ids.contains(event.pulse_id) else {
+      raise InvalidInput("device", "Duplicate pulse_id: \{event.pulse_id}")
+    }
+    device_ids.set(event.pulse_id, true)
     match by_id.get(event.pulse_id) {
       Some(reference_s) =>
         pairs.push({ id: event.pulse_id, device_s: event.time_s, reference_s, })
@@ -76,7 +100,7 @@ fn pair_logs(reference : Array[Event], device : Array[Event]) -> MatchedPulses {
 }
 
 ///|
-fn median(values : Array[Double]) -> Double {
+fn median_in_place(values : Array[Double]) -> Double {
   values.sort()
   let middle = values.length() / 2
   if values.length() % 2 == 0 {
@@ -123,7 +147,14 @@ fn linear_fit(pairs : Array[Pair]) -> ClockModel raise ClockError {
       "Shared pulses cannot determine a finite, positive clock rate",
     )
   }
-  { device_origin_s, reference_origin_s, rate, correction_knots: [], }
+  {
+    device_origin_s,
+    reference_origin_s,
+    rate,
+    correction_knots: [],
+    start_rate: None,
+    end_rate: None,
+  }
 }
 
 ///|
@@ -155,7 +186,7 @@ fn local_residual(
     }
   }
   if estimates.length() >= 2 {
-    median(estimates)
+    median_in_place(estimates)
   } else {
     center
   }
@@ -166,6 +197,7 @@ fn local_residual(
 /// and two independent time origins to keep the residuals well-scaled.
 fn screen_pairs(
   pairs : Array[Pair],
+  options : CalibrationOptions,
 ) -> (Array[Pair], Array[String], Double?) raise ClockError {
   let half = pairs.length() / 2
   if half < 3 {
@@ -186,9 +218,9 @@ fn screen_pairs(
       "Shared pulses cannot establish a reliable positive clock rate",
     )
   }
-  let rate = median(slopes)
-  let ref_origin = median(pairs.map(pair => pair.reference_s))
-  let dev_origin = median(pairs.map(pair => pair.device_s))
+  let rate = median_in_place(slopes)
+  let ref_origin = median_in_place(pairs.map(pair => pair.reference_s))
+  let dev_origin = median_in_place(pairs.map(pair => pair.device_s))
   let candidates : Array[Pair] = []
   let residuals : Array[Double] = []
   let candidate_indices : Array[Int32] = []
@@ -207,7 +239,7 @@ fn screen_pairs(
       "At least 3 shared pulses with finite residuals are required",
     )
   }
-  let residual_center = median(residuals.copy())
+  let residual_center = median_in_place(residuals.copy())
   let deviations = Array::makei(candidates.length(), i => {
     residuals[i] - local_residual(candidates, residuals, i, residual_center)
   })
@@ -217,9 +249,13 @@ fn screen_pairs(
       "At least 3 shared pulses with finite local deviations are required",
     )
   }
-  let center = median(finite_deviations)
-  let mad = median(finite_deviations.map(value => (value - center).abs()))
-  let limit = (6.0 * 1.4826 * mad).max(0.001)
+  let center = median_in_place(finite_deviations)
+  let mad = median_in_place(
+    finite_deviations.map(value => (value - center).abs()),
+  )
+  let limit = (options.mad_multiplier * 1.4826 * mad).max(
+    options.outlier_floor_ms / 1_000.0,
+  )
   let cutoff_ms = limit * 1_000.0
   guard cutoff_ms.is_finite() else {
     raise CalibrationError("Pulse screening cutoff overflowed")
@@ -252,8 +288,11 @@ priv struct ScreenedFit {
 }
 
 ///|
-fn fit_screened(pairs : Array[Pair]) -> ScreenedFit raise ClockError {
-  let (inliers, rejected_ids, cutoff_ms) = screen_pairs(pairs)
+fn fit_screened(
+  pairs : Array[Pair],
+  options : CalibrationOptions,
+) -> ScreenedFit raise ClockError {
+  let (inliers, rejected_ids, cutoff_ms) = screen_pairs(pairs, options)
   let linear = linear_fit(inliers)
   for i in 1..<inliers.length() {
     guard inliers[i - 1].device_s < inliers[i].device_s &&
@@ -297,11 +336,12 @@ fn calibrate_with(
   reference : Array[Event],
   device : Array[Event],
   piecewise : Bool,
+  options : CalibrationOptions,
 ) -> Calibration raise ClockError {
   let matched = pair_logs(reference, device)
-  let fitted = fit_screened(matched.pairs)
+  let fitted = fit_screened(matched.pairs, options)
   let model = if piecewise {
-    fit_piecewise(fitted.inliers, fitted.linear)
+    fit_piecewise(fitted.inliers, fitted.linear, options)
   } else {
     fitted.linear
   }
@@ -309,7 +349,7 @@ fn calibrate_with(
     matched,
     fitted,
     model,
-    coverage(fitted.inliers, device),
+    coverage(fitted.inliers, device, options),
     device,
     None,
   )
@@ -321,7 +361,7 @@ pub fn calibrate(
   reference : Array[Event],
   device : Array[Event],
 ) -> Calibration raise ClockError {
-  calibrate_with(reference, device, false)
+  calibrate_with(reference, device, false, CalibrationOptions::default())
 }
 
 ///|
@@ -330,7 +370,7 @@ pub fn calibrate_piecewise(
   reference : Array[Event],
   device : Array[Event],
 ) -> Calibration raise ClockError {
-  calibrate_with(reference, device, true)
+  calibrate_with(reference, device, true, CalibrationOptions::default())
 }
 
 ///|

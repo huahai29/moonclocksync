@@ -21,13 +21,18 @@ fn non_regression(holdout : Holdout) -> Bool {
 }
 
 ///|
-fn material_improvement(holdout : Holdout) -> Bool {
+fn material_improvement(
+  holdout : Holdout,
+  options : CalibrationOptions,
+) -> Bool {
   guard (holdout.screened_linear, holdout.piecewise)
     is (Some(linear), Some(piecewise)) else {
     return false
   }
-  linear.p95_ms - piecewise.p95_ms >= 0.001 &&
-  piecewise.p95_ms <= 0.9 * linear.p95_ms
+  let improvement = linear.p95_ms - piecewise.p95_ms
+  improvement > 0.0 &&
+  improvement >= options.auto_min_p95_ms &&
+  improvement >= options.auto_min_p95_ratio * linear.p95_ms
 }
 
 ///|
@@ -57,16 +62,17 @@ fn extrapolation_reason(
 fn linear_fallback_reason(
   report : Verification,
   coverage : CalibrationCoverage,
+  options : CalibrationOptions,
 ) -> String? {
   if !(non_regression(report.interleaved) && non_regression(report.middle_fifth)) {
     return Some(
       "Piecewise could not match linear median and P95 on both interior holdouts.",
     )
   }
-  if !(material_improvement(report.interleaved) ||
-    material_improvement(report.middle_fifth)) {
+  if !(material_improvement(report.interleaved, options) ||
+    material_improvement(report.middle_fifth, options)) {
     return Some(
-      "Piecewise did not improve interior P95 by at least 10% and 1 microsecond.",
+      "Piecewise did not reach the configured interior P95 improvement.",
     )
   }
   if extrapolation_reason(
@@ -91,8 +97,9 @@ fn choose_model(
   matched : MatchedPulses,
   fitted : ScreenedFit,
   support : CalibrationCoverage,
+  options : CalibrationOptions,
 ) -> (ClockModel, ModelSelection) {
-  let report = verify_matched(matched) catch {
+  let report = verify_matched(matched, options) catch {
     CalibrationError(reason) | InvalidInput(_, reason) =>
       return (
         fitted.linear,
@@ -103,13 +110,13 @@ fn choose_model(
         },
       )
   }
-  if linear_fallback_reason(report, support) is Some(reason) {
+  if linear_fallback_reason(report, support, options) is Some(reason) {
     return (
       fitted.linear,
       { selected_model: "linear", reason, validation: Some(report), },
     )
   }
-  let model = fit_piecewise(fitted.inliers, fitted.linear) catch {
+  let model = fit_piecewise(fitted.inliers, fitted.linear, options) catch {
     CalibrationError(reason) | InvalidInput(_, reason) =>
       return (
         fitted.linear,
@@ -132,13 +139,22 @@ fn choose_model(
 
 ///|
 /// Select piecewise only when held-out improvements justify the extra flexibility.
+fn calibrate_auto_with(
+  reference : Array[Event],
+  device : Array[Event],
+  options : CalibrationOptions,
+) -> Calibration raise ClockError {
+  let matched = pair_logs(reference, device)
+  let fitted = fit_screened(matched.pairs, options)
+  let support = coverage(fitted.inliers, device, options)
+  let (model, selection) = choose_model(matched, fitted, support, options)
+  build_calibration(matched, fitted, model, support, device, Some(selection))
+}
+
+///|
 pub fn calibrate_auto(
   reference : Array[Event],
   device : Array[Event],
 ) -> Calibration raise ClockError {
-  let matched = pair_logs(reference, device)
-  let fitted = fit_screened(matched.pairs)
-  let support = coverage(fitted.inliers, device)
-  let (model, selection) = choose_model(matched, fitted, support)
-  build_calibration(matched, fitted, model, support, device, Some(selection))
+  calibrate_auto_with(reference, device, CalibrationOptions::default())
 }

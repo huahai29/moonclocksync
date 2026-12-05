@@ -14,10 +14,14 @@ pub struct EdgeTrace {
 
 ///|
 /// A trusted pair of one-based pulse numbers in the original edge logs.
+#derive(ToJson)
 pub(all) struct PulseAnchor {
   reference_pulse : Int32
   device_pulse : Int32
 }
+
+///|
+pub extend PulseAnchor with ToJson::{to_json}
 
 ///|
 /// Parse unnumbered pulse timestamps and optional ordinary event rows.
@@ -25,7 +29,7 @@ pub fn read_edge_log(
   input : String,
   source~ : String = "edge log",
 ) -> EdgeTrace raise ClockError {
-  let table = read_csv_table(input, source)
+  let table = read_csv_table(input, source, ["device_time_s", "kind", "event"])
   guard table.columns.get("device_time_s") is Some(time_col) else {
     raise InvalidInput(source, "Edge CSV requires device_time_s")
   }
@@ -88,7 +92,7 @@ pub fn read_pulse_anchors(
   input : String,
   source~ : String = "anchors",
 ) -> Array[PulseAnchor] raise ClockError {
-  let table = read_csv_table(input, source)
+  let table = read_csv_table(input, source, ["reference_pulse", "device_pulse"])
   guard (
       table.columns.get("reference_pulse"),
       table.columns.get("device_pulse"),
@@ -136,4 +140,20 @@ fn labeled_events(
     }
     { pulse_id, time_s: row.time_s, label: row.label, }
   })
+}
+
+///|
+pub fn EdgeTrace::from_pulse_times(
+  times : Array[Double],
+) -> EdgeTrace raise ClockError {
+  let records : Array[EdgeRecord] = []
+  for i, time_s in times.iter2() {
+    guard time_s.is_finite() && (i == 0 || time_s > times[i - 1]) else {
+      raise InvalidInput(
+        "pulse_times", "Expected finite, strictly increasing pulse times",
+      )
+    }
+    records.push({ pulse_number: i + 1, time_s, label: "", })
+  }
+  { records, pulse_times: times.copy(), }
 }

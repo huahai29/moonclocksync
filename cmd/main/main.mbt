@@ -3,28 +3,37 @@ extern "js" fn read_utf8(path : String) -> String =
   #| (path) => {
   #|   try {
   #|     const fs = process.getBuiltinModule('node:fs');
-  #|     const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  #|     const fd = fs.openSync(path, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
   #|     try {
-  #|       if (!fs.fstatSync(fd).isFile()) throw new Error('expected a regular file');
+  #|       const stat = fs.fstatSync(fd);
   #|       const limit = 8 * 1024 * 1024;
-  #|       const bytes = Buffer.alloc(limit + 1);
+  #|       if (!stat.isFile()) throw new Error('expected a regular file');
+  #|       if (stat.size > limit) throw new Error('input exceeds 8 MiB');
+  #|       let bytes = Buffer.allocUnsafe(stat.size + 1);
   #|       let size = 0;
-  #|       while (size < bytes.length) {
+  #|       for (;;) {
   #|         const count = fs.readSync(fd, bytes, size, bytes.length - size, null);
   #|         if (!count) break;
   #|         size += count;
+  #|         if (size > limit) throw new Error('input exceeds 8 MiB');
+  #|         if (size === bytes.length) {
+  #|           const grown = Buffer.allocUnsafe(Math.min(limit + 1, Math.max(size * 2, 4096)));
+  #|           bytes.copy(grown, 0, 0, size);
+  #|           bytes = grown;
+  #|         }
   #|       }
-  #|       if (size > limit) throw new Error('input exceeds 8 MiB');
   #|       return 'T' + new TextDecoder('utf-8', {fatal:true}).decode(bytes.subarray(0, size));
-  #|     } finally {
-  #|       fs.closeSync(fd);
-  #|     }
+  #|     } finally { fs.closeSync(fd); }
   #|   } catch (error) { return 'E' + error.message; }
   #| }
 
 ///|
-extern "js" fn write_new(path : String, contents : String) -> String =
-  #| (path, contents) => {
+extern "js" fn write_new(
+  path : String,
+  contents : String,
+  portable : Bool,
+) -> String =
+  #| (path, contents, portable) => {
   #|   try {
   #|     const fs = process.getBuiltinModule('node:fs');
   #|     const paths = process.getBuiltinModule('node:path');
@@ -32,7 +41,12 @@ extern "js" fn write_new(path : String, contents : String) -> String =
   #|     const staging = paths.join(folder, 'timeline.csv');
   #|     try {
   #|       fs.writeFileSync(staging, contents, {encoding:'utf8', flag:'wx'});
-  #|       fs.linkSync(staging, path);
+  #|       try { fs.linkSync(staging, path); }
+  #|       catch (error) {
+  #|         if (!['EPERM','ENOSYS','ENOTSUP','EOPNOTSUPP','EXDEV'].includes(error.code)) throw error;
+  #|         if (!portable) throw new Error('hard-link publication failed (' + error.code + '); choose a different output location or use --portable-output');
+  #|         fs.copyFileSync(staging, path, fs.constants.COPYFILE_EXCL);
+  #|       }
   #|     } finally {
   #|       try { if (fs.existsSync(staging)) fs.unlinkSync(staging); } finally { fs.rmdirSync(folder); }
   #|     }
@@ -61,30 +75,133 @@ fn load(path : String) -> Array[@clock.Event] raise @clock.ClockError {
 }
 
 ///|
+let version : String = "0.6.0"
+
+///|
 let usage : String =
   #|MoonClockSync
   #|  align REFERENCE.csv DEVICE.csv NEW_TIMELINE.csv [--piecewise|--auto]
   #|  verify REFERENCE.csv DEVICE.csv
   #|  match-edges REFERENCE.csv DEVICE.csv ANCHORS.csv TOLERANCE_MS
+  #|  verify-edges REFERENCE.csv DEVICE.csv ANCHORS.csv TOLERANCE_MS
   #|  align-edges REFERENCE.csv DEVICE.csv ANCHORS.csv TOLERANCE_MS NEW_TIMELINE.csv [--piecewise|--auto]
+  #|  apply MODEL.json DEVICE.csv NEW_TIMELINE.csv
+  #|  --version
+  #|Options: --config FILE, --max-rate-ppm NUMBER, --refine, --extrapolate-s NUMBER, --portable-output
 
 ///|
-priv enum CalibrationMode {
-  Linear
-  Piecewise
-  Auto
+priv struct CommandOptions {
+  paths : Array[String]
+  calibration : @clock.CalibrationOptions
+  mode : @clock.CalibrationMode
+  edge : @clock.EdgeMatchingOptions
+  portable_output : Bool
 }
 
 ///|
-fn mode_from_args(
-  args : ArrayView[String],
-) -> CalibrationMode raise @clock.ClockError {
-  match args {
-    [] => Linear
-    ["--piecewise"] => Piecewise
-    ["--auto"] => Auto
-    _ => raise @clock.InvalidInput("arguments", usage)
+fn parse_number(
+  value : String,
+  field : String,
+) -> Double raise @clock.ClockError {
+  let number = @string.parse_double(value[:]) catch {
+    _ => raise @clock.InvalidInput(field, "Expected a finite number")
   }
+  guard number.is_finite() else {
+    raise @clock.InvalidInput(field, "Expected a finite number")
+  }
+  number
+}
+
+///|
+fn read_json(path : String) -> Json raise @clock.ClockError {
+  let text = read_text(path)
+  @json.parse(text[:], reject_duplicate_keys=true) catch {
+    error => raise @clock.InvalidInput(path, "Invalid JSON: \{error}")
+  }
+}
+
+///|
+fn parse_options(
+  command : String,
+  args : ArrayView[String],
+) -> CommandOptions raise @clock.ClockError {
+  let accepts_edge = command == "match-edges" ||
+    command == "align-edges" ||
+    command == "verify-edges"
+  let accepts_mode = command == "align" || command == "align-edges"
+  let accepts_config = accepts_mode ||
+    command == "verify" ||
+    command == "verify-edges"
+  let accepts_output = accepts_mode || command == "apply"
+  let paths : Array[String] = []
+  let seen : Map[String, Bool] = Map([])
+  let mut mode : @clock.CalibrationMode = Linear
+  let mut config = @clock.CalibrationOptions::default()
+  let mut edge = @clock.EdgeMatchingOptions::default()
+  let mut portable_output = false
+  let mut options = true
+  let mut i = 0
+  while i < args.length() {
+    let arg = args[i]
+    i += 1
+    if !options || !arg.has_prefix("--") {
+      paths.push(arg)
+      continue
+    }
+    if arg == "--" {
+      options = false
+      continue
+    }
+    let group = if arg == "--auto" || arg == "--piecewise" {
+      "mode"
+    } else {
+      arg
+    }
+    guard !seen.contains(group) else {
+      raise @clock.InvalidInput(arg, "Duplicate or conflicting option")
+    }
+    seen.set(group, true)
+    match arg {
+      "--auto" if accepts_mode => mode = Auto
+      "--piecewise" if accepts_mode => mode = Piecewise
+      "--portable-output" if accepts_output => portable_output = true
+      "--refine" if accepts_edge => edge = { ..edge, refine: true, }
+      "--config" if accepts_config => {
+        guard i < args.length() else {
+          raise @clock.InvalidInput(arg, "Missing option value")
+        }
+        config = @clock.read_calibration_options(read_json(args[i]))
+        i += 1
+      }
+      "--max-rate-ppm" | "--extrapolate-s" if accepts_edge => {
+        guard i < args.length() else {
+          raise @clock.InvalidInput(arg, "Missing option value")
+        }
+        let number = parse_number(args[i], arg)
+        if arg == "--max-rate-ppm" {
+          edge = { ..edge, max_rate_ppm: Some(number), }
+        } else {
+          edge = { ..edge, extrapolate_s: number, }
+        }
+        i += 1
+      }
+      _ => raise @clock.InvalidInput(arg, "Unsupported option for \{command}")
+    }
+  }
+  { paths, calibration: config, mode, edge, portable_output, }
+}
+
+///|
+fn write_timeline(
+  reference : Array[@clock.Event],
+  device : Array[@clock.Event],
+  model : @clock.ClockModel,
+  output : String,
+  portable : Bool,
+) -> Unit raise @clock.ClockError {
+  let csv = @clock.timeline_csv(reference, device, model)
+  let error = write_new(output, csv, portable)
+  guard error.is_empty() else { raise @clock.InvalidInput(output, error) }
 }
 
 ///|
@@ -92,17 +209,22 @@ fn align(
   reference : Array[@clock.Event],
   device : Array[@clock.Event],
   output : String,
-  mode : CalibrationMode,
+  options : CommandOptions,
 ) -> @clock.Calibration raise @clock.ClockError {
-  let calibration = match mode {
-    Linear => @clock.calibrate(reference, device)
-    Piecewise => @clock.calibrate_piecewise(reference, device)
-    Auto => @clock.calibrate_auto(reference, device)
-  }
-  let timeline = @clock.timeline_csv(reference, device, calibration.model)
-  let error = write_new(output, timeline)
-  guard error.is_empty() else { raise @clock.InvalidInput(output, error) }
-  calibration
+  let fitted = @clock.calibrate_configured(
+    reference,
+    device,
+    options.mode,
+    options.calibration,
+  )
+  write_timeline(
+    reference,
+    device,
+    fitted.model,
+    output,
+    options.portable_output,
+  )
+  fitted
 }
 
 ///|
@@ -111,39 +233,62 @@ fn match_edge_files(
   device : String,
   anchors : String,
   tolerance : String,
+  options : CommandOptions,
 ) -> @clock.EdgeMatch raise @clock.ClockError {
-  let tolerance_ms = @string.parse_double(tolerance[:]) catch {
-    _ =>
-      raise @clock.InvalidInput(
-        "tolerance_ms", "Expected a number in milliseconds",
-      )
-  }
-  @clock.match_edges(
+  @clock.match_edges_configured(
     @clock.read_edge_log(read_text(reference), source=reference),
     @clock.read_edge_log(read_text(device), source=device),
     @clock.read_pulse_anchors(read_text(anchors), source=anchors),
-    tolerance_ms,
+    parse_number(tolerance, "tolerance_ms"),
+    options.edge,
   )
 }
 
 ///|
 fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
-  let report : Json = match args {
+  match args {
     [] | ["-h"] | ["--help"] => {
       println(usage)
       return
     }
-    ["align", reference, device, output, .. options] => {
-      let mode = mode_from_args(options)
-      Json(align(load(reference), load(device), output, mode))
+    ["--version"] => {
+      println(version)
+      return
     }
-    ["verify", reference, device] =>
-      Json(@clock.verify(load(reference), load(device)))
-    ["match-edges", reference, device, anchors, tolerance] =>
-      Json(match_edge_files(reference, device, anchors, tolerance).report)
-    ["align-edges", reference, device, anchors, tolerance, output, .. options] => {
-      let mode = mode_from_args(options)
-      let result = match_edge_files(reference, device, anchors, tolerance)
+    _ => ()
+  }
+  let command = args[0]
+  let options = parse_options(command, args[1:])
+  let report : Json = match (command, options.paths) {
+    ("align", [reference, device, output]) =>
+      Json(align(load(reference), load(device), output, options))
+    ("verify", [reference, device]) =>
+      Json(
+        @clock.verify_configured(
+          load(reference),
+          load(device),
+          options.calibration,
+        ),
+      )
+    ("match-edges", [reference, device, anchors, tolerance]) =>
+      Json(
+        match_edge_files(reference, device, anchors, tolerance, options).report,
+      )
+    ("verify-edges", [reference, device, anchors, tolerance]) => {
+      let result = match_edge_files(
+        reference, device, anchors, tolerance, options,
+      )
+      let verification = @clock.verify_configured(
+        result.reference,
+        result.device,
+        options.calibration,
+      )
+      { "matching": Json(result.report), "verification": Json(verification) }
+    }
+    ("align-edges", [reference, device, anchors, tolerance, output]) => {
+      let result = match_edge_files(
+        reference, device, anchors, tolerance, options,
+      )
       let trusted = result.report.trusted_pairs
       let inferred = result.report.inferred_pairs
       guard trusted + inferred >= 3 else {
@@ -151,8 +296,14 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
           "Only \{trusted} trusted and \{inferred} inferred pairs. Alignment needs at least three pairs. Run match-edges for diagnostics.",
         )
       }
-      let calibration = align(result.reference, result.device, output, mode)
+      let calibration = align(result.reference, result.device, output, options)
       { "matching": Json(result.report), "calibration": Json(calibration) }
+    }
+    ("apply", [model_path, device_path, output]) => {
+      let model = @clock.read_clock_model(read_json(model_path))
+      let device = load(device_path)
+      write_timeline([], device, model, output, options.portable_output)
+      { "applied_rows": Json(device.length()) }
     }
     _ => raise @clock.InvalidInput("arguments", usage)
   }

@@ -41,7 +41,7 @@ fn summarize_errors(errors : Array[Double]) -> ErrorSummary raise ClockError {
   guard errors.iter().all(value => value.is_finite()) else {
     raise CalibrationError("Validation error overflowed")
   }
-  let median_ms = median(errors)
+  let median_ms = median_in_place(errors)
   let count = errors.length()
   // Nearest-rank percentile, without floating-point index rounding.
   {
@@ -96,9 +96,15 @@ fn tested_distances(
 }
 
 ///|
-fn evaluate(training : Array[Pair], test_set : Array[Pair]) -> Holdout {
+fn evaluate(
+  training : Array[Pair],
+  test_set : Array[Pair],
+  options : CalibrationOptions,
+) -> Holdout {
   let (offset_only, offset_only_unavailable) = score(() => {
-    let offset = median(training.map(pair => pair.reference_s - pair.device_s))
+    let offset = median_in_place(
+      training.map(pair => pair.reference_s - pair.device_s),
+    )
     summarize_errors(
       test_set.map(pair => {
         (pair.device_s - pair.reference_s + offset).abs() * 1_000.0
@@ -123,7 +129,7 @@ fn evaluate(training : Array[Pair], test_set : Array[Pair]) -> Holdout {
     piecewise: None,
     piecewise_unavailable: None,
   }
-  let fit = fit_screened(training) catch {
+  let fit = fit_screened(training, options) catch {
     CalibrationError(reason) | InvalidInput(_, reason) =>
       return { ..holdout, screened_unavailable: Some(reason), }
   }
@@ -133,7 +139,7 @@ fn evaluate(training : Array[Pair], test_set : Array[Pair]) -> Holdout {
   let (before_s, after_s) = tested_distances(fit, test_set)
   // Both operational models train on the same screened anchors.
   let (piecewise, piecewise_unavailable) = score(() => {
-    model_errors(fit_piecewise(fit.inliers, fit.linear), test_set)
+    model_errors(fit_piecewise(fit.inliers, fit.linear, options), test_set)
   })
   {
     ..holdout,
@@ -148,7 +154,10 @@ fn evaluate(training : Array[Pair], test_set : Array[Pair]) -> Holdout {
 }
 
 ///|
-fn verify_matched(matched : MatchedPulses) -> Verification raise ClockError {
+fn verify_matched(
+  matched : MatchedPulses,
+  options : CalibrationOptions,
+) -> Verification raise ClockError {
   let pairs = matched.pairs
   let count = pairs.length()
   guard count >= 8 else {
@@ -175,15 +184,21 @@ fn verify_matched(matched : MatchedPulses) -> Verification raise ClockError {
     matched_pulses: count,
     reference_only_pulses: matched.reference_only,
     device_only_pulses: matched.device_only,
-    interleaved: evaluate(interleaved_train, interleaved_test),
+    interleaved: evaluate(interleaved_train, interleaved_test, options),
     final_fifth: evaluate(
       pairs[:final_cutoff].to_owned(),
       pairs[final_cutoff:].to_owned(),
+      options,
     ),
-    middle_fifth: evaluate(gap_train, pairs[gap_start:gap_end].to_owned()),
+    middle_fifth: evaluate(
+      gap_train,
+      pairs[gap_start:gap_end].to_owned(),
+      options,
+    ),
     first_fifth: evaluate(
       pairs[first_cutoff:].to_owned(),
       pairs[:first_cutoff].to_owned(),
+      options,
     ),
   }
 }
@@ -194,7 +209,17 @@ pub fn verify(
   reference : Array[Event],
   device : Array[Event],
 ) -> Verification raise ClockError {
-  verify_matched(pair_logs(reference, device))
+  verify_matched(pair_logs(reference, device), CalibrationOptions::default())
+}
+
+///|
+pub fn verify_configured(
+  reference : Array[Event],
+  device : Array[Event],
+  options : CalibrationOptions,
+) -> Verification raise ClockError {
+  options.validate()
+  verify_matched(pair_logs(reference, device), options)
 }
 
 ///|

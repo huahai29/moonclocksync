@@ -18,20 +18,21 @@ priv struct ResidualWindow {
 fn fit_piecewise(
   inliers : Array[Pair],
   baseline : ClockModel,
+  options : CalibrationOptions,
 ) -> ClockModel raise ClockError {
   let first = inliers[0].device_s
   let span = inliers[inliers.length() - 1].device_s - first
   guard span > 0.0 && span.is_finite() else {
     raise CalibrationError("Piecewise clock span must be finite and positive")
   }
-  let min_window_pulses = 8
+  let min_window_pulses = options.min_window_pulses
   let count = inliers.length()
   let window_count = (count / min_window_pulses).min(
-    (count / 512).max(12).min(24),
+    options.window_count.unwrap_or((count / 512).max(12).min(24)),
   )
   guard window_count >= 3 else {
     raise CalibrationError(
-      "Piecewise calibration needs at least three windows with eight usable pulses each",
+      "Piecewise calibration needs at least three windows with the configured number of usable pulses",
     )
   }
   let windows : Array[ResidualWindow] = Array::makei(window_count, _ => {
@@ -55,26 +56,31 @@ fn fit_piecewise(
   for window in windows {
     if window.device_times.length() >= min_window_pulses {
       knots.push({
-        device_time_s: median(window.device_times),
-        correction_s: median(window.corrections),
+        device_time_s: median_in_place(window.device_times),
+        correction_s: median_in_place(window.corrections),
       })
     }
   }
   guard knots.length() >= 3 else {
     raise CalibrationError(
-      "Piecewise calibration needs at least three windows with eight usable pulses each",
+      "Piecewise calibration needs at least three windows with the configured number of usable pulses",
     )
   }
-  let mut previous_time : Double? = None
-  for knot in knots {
-    let corrected = baseline.apply(knot.device_time_s) + knot.correction_s
-    guard corrected.is_finite() &&
-      !(previous_time is Some(previous) && corrected <= previous) else {
-      raise CalibrationError("Piecewise correction would reverse event order")
-    }
-    previous_time = Some(corrected)
+  let model = {
+    ..baseline,
+    correction_knots: ReadOnlyArray::from_array(knots[:]),
   }
-  { ..baseline, correction_knots: ReadOnlyArray::from_array(knots[:]), }
+  validate_knots(model)
+  if options.local_end_rates {
+    let last = knots.length() - 1
+    {
+      ..model,
+      start_rate: Some(knot_rate(model, knots[0], knots[1])),
+      end_rate: Some(knot_rate(model, knots[last - 1], knots[last])),
+    }
+  } else {
+    model
+  }
 }
 
 ///|
