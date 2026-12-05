@@ -68,6 +68,8 @@ pub struct CalibrationCoverage {
   device_rows_in_knotted_region : Int32?
   max_before_s : Double
   max_after_s : Double
+  max_event_before_s : Double
+  max_event_after_s : Double
 }
 pub fn CalibrationCoverage::to_json(Self) -> @json.Json
 
@@ -136,9 +138,12 @@ pub struct Event {
 pub struct Holdout {
   training_count : Int32
   test_count : Int32
-  offset_only : ErrorSummary
-  offset_and_drift : ErrorSummary
+  offset_only : ErrorSummary?
+  offset_only_unavailable : String?
+  offset_and_drift : ErrorSummary?
+  offset_and_drift_unavailable : String?
   screened_linear : ErrorSummary?
+  screened_unavailable : String?
   screened_training_pulses : Int32?
   tested_before_anchor_s : Double?
   tested_after_anchor_s : Double?

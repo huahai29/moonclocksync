@@ -127,8 +127,43 @@ fn linear_fit(pairs : Array[Pair]) -> ClockModel raise ClockError {
 }
 
 ///|
-/// For sufficiently many pulses, estimate an initial clock rate using the
-/// median slope of disjoint early/late pairs. Screen residuals with MAD.
+fn local_residual(
+  pairs : Array[Pair],
+  residuals : Array[Double],
+  i : Int32,
+  center : Double,
+) -> Double {
+  if pairs.length() < 7 {
+    return center
+  }
+  // Pair six adjacent neighbours into three independent estimates. Each
+  // neighbour influences just one estimate, including at either boundary.
+  let first = (i - 3).max(0).min(pairs.length() - 7)
+  let estimates : Array[Double] = []
+  for j in 0..<3 {
+    let a = first + j
+    let b = first + j + 3
+    let a = if a >= i { a + 1 } else { a }
+    let b = if b >= i { b + 1 } else { b }
+    let span = pairs[b].reference_s - pairs[a].reference_s
+    if span > 0.0 && span.is_finite() {
+      let fraction = (pairs[i].reference_s - pairs[a].reference_s) / span
+      let estimate = residuals[a] + fraction * (residuals[b] - residuals[a])
+      if estimate.is_finite() {
+        estimates.push(estimate)
+      }
+    }
+  }
+  if estimates.length() >= 2 {
+    median(estimates)
+  } else {
+    center
+  }
+}
+
+///|
+/// Screen departures from the local drift curve, using a robust common rate
+/// and two independent time origins to keep the residuals well-scaled.
 fn screen_pairs(
   pairs : Array[Pair],
 ) -> (Array[Pair], Array[String], Double?) raise ClockError {
@@ -142,38 +177,70 @@ fn screen_pairs(
     let late = pairs[i + pairs.length() - half]
     let slope = (late.reference_s - early.reference_s) /
       (late.device_s - early.device_s)
-    if slope.is_finite() {
+    if slope.is_finite() && slope > 0.0 {
       slopes.push(slope)
     }
   }
-  guard slopes.length() >= 3 else {
+  guard slopes.length() > half / 2 else {
     raise CalibrationError(
-      "Shared pulses have insufficient distinct timestamps",
+      "Shared pulses cannot establish a reliable positive clock rate",
     )
   }
   let rate = median(slopes)
-  let anchor = pairs[half]
-  let residuals = pairs.map(pair => {
-    pair.reference_s -
-    anchor.reference_s -
-    rate * (pair.device_s - anchor.device_s)
-  })
-  guard residuals.iter().all(value => value.is_finite()) else {
-    raise CalibrationError("Clock residual overflowed")
-  }
-  let center = median(residuals.copy())
-  let mad = median(residuals.map(value => (value - center).abs()))
-  let limit = (6.0 * 1.4826 * mad).max(0.001)
-  let inliers : Array[Pair] = []
-  let rejected : Array[String] = []
+  let ref_origin = median(pairs.map(pair => pair.reference_s))
+  let dev_origin = median(pairs.map(pair => pair.device_s))
+  let candidates : Array[Pair] = []
+  let residuals : Array[Double] = []
+  let candidate_indices : Array[Int32] = []
   for i, pair in pairs.iter2() {
-    if (residuals[i] - center).abs() > limit {
-      rejected.push(pair.id)
-    } else {
-      inliers.push(pair)
+    let residual = pair.reference_s -
+      ref_origin -
+      rate * (pair.device_s - dev_origin)
+    if residual.is_finite() {
+      candidates.push(pair)
+      residuals.push(residual)
+      candidate_indices.push(i)
     }
   }
-  (inliers, rejected, Some(limit * 1_000.0))
+  guard candidates.length() >= 3 else {
+    raise CalibrationError(
+      "At least 3 shared pulses with finite residuals are required",
+    )
+  }
+  let residual_center = median(residuals.copy())
+  let deviations = Array::makei(candidates.length(), i => {
+    residuals[i] - local_residual(candidates, residuals, i, residual_center)
+  })
+  let finite_deviations = deviations.filter(value => value.is_finite())
+  guard finite_deviations.length() >= 3 else {
+    raise CalibrationError(
+      "At least 3 shared pulses with finite local deviations are required",
+    )
+  }
+  let center = median(finite_deviations)
+  let mad = median(finite_deviations.map(value => (value - center).abs()))
+  let limit = (6.0 * 1.4826 * mad).max(0.001)
+  let cutoff_ms = limit * 1_000.0
+  guard cutoff_ms.is_finite() else {
+    raise CalibrationError("Pulse screening cutoff overflowed")
+  }
+  let inliers : Array[Pair] = []
+  let rejected : Array[String] = []
+  let mut candidate = 0
+  for i, pair in pairs.iter2() {
+    if candidate < candidate_indices.length() &&
+      candidate_indices[candidate] == i {
+      if (deviations[candidate] - center).abs() <= limit {
+        inliers.push(pair)
+      } else {
+        rejected.push(pair.id)
+      }
+      candidate += 1
+    } else {
+      rejected.push(pair.id)
+    }
+  }
+  (inliers, rejected, Some(cutoff_ms))
 }
 
 ///|

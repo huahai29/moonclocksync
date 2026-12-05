@@ -35,7 +35,7 @@ test "piecewise improves interpolation for a clock with changing drift" {
   }
   assert_true(
     with_correction.median_ms <
-    report.interleaved.offset_and_drift.median_ms * 0.5,
+    report.interleaved.offset_and_drift.unwrap().median_ms * 0.5,
   )
 }
 
@@ -53,7 +53,7 @@ test "sparse logs retain affine verification and explain unavailable piecewise f
     #|8,7
   let log = read_log(text)
   let report = verify(log, log)
-  assert_eq(report.interleaved.offset_and_drift.max_ms, 0.0)
+  assert_eq(report.interleaved.offset_and_drift.unwrap().max_ms, 0.0)
   assert_true(report.interleaved.piecewise is None)
   guard report.interleaved.piecewise_unavailable is Some(reason) else {
     fail("expected an explanation for missing calibration windows")

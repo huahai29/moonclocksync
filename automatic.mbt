@@ -70,7 +70,7 @@ fn linear_fallback_reason(
     )
   }
   if extrapolation_reason(
-      coverage.max_before_s,
+      coverage.max_event_before_s,
       report.first_fifth.tested_before_anchor_s,
       report.first_fifth,
       "first",
@@ -79,7 +79,7 @@ fn linear_fallback_reason(
     return Some(reason)
   }
   extrapolation_reason(
-    coverage.max_after_s,
+    coverage.max_event_after_s,
     report.final_fifth.tested_after_anchor_s,
     report.final_fifth,
     "final",

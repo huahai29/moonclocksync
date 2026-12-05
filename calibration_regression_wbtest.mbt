@@ -1,0 +1,180 @@
+///|
+fn audit_logs(
+  count : Int32,
+  reference_time : (Int32) -> Double,
+  device_time : (Int32) -> Double,
+  device_rows~ : String = "",
+) -> (Array[Event], Array[Event]) raise ClockError {
+  let reference = StringBuilder()
+  let device = StringBuilder()
+  reference.write_string("pulse_id,device_time_s,event\n")
+  device.write_string("pulse_id,device_time_s,event\n")
+  for i in 0..<count {
+    reference.write_string("\{i},\{reference_time(i)},\n")
+    device.write_string("\{i},\{device_time(i)},\n")
+  }
+  device.write_string(device_rows)
+  (read_log(reference.to_string()), read_log(device.to_string()))
+}
+
+///|
+test "extreme midpoint does not contaminate healthy residuals" {
+  for extreme in [1.0e18, 1.0e308] {
+    let (reference, device) = audit_logs(
+      120,
+      i => 100.0 + i.to_double() * 2.0,
+      i => {
+        if i == 60 {
+          extreme
+        } else if i == 12 {
+          12.01
+        } else {
+          i.to_double()
+        }
+      },
+    )
+    let fitted = calibrate(reference, device)
+    assert_eq(fitted.rejected_ids.length(), 2)
+    assert_true(fitted.rejected_ids.contains("12"))
+    assert_true(fitted.rejected_ids.contains("60"))
+    assert_true((fitted.model.rate - 2.0).abs() < 0.0000000001)
+  }
+}
+
+///|
+test "ordinary OLS overflow preserves screened folds and auto validation" {
+  let (reference, device) = audit_logs(120, i => 100.0 + i.to_double() * 2.0, i => {
+    if i == 110 {
+      1.0e155
+    } else {
+      i.to_double()
+    }
+  })
+  let report = verify(reference, device)
+  assert_true(report.interleaved.offset_and_drift is None)
+  assert_true(report.interleaved.offset_and_drift_unavailable is Some(_))
+  assert_true(report.interleaved.screened_linear is Some(_))
+  assert_true(report.interleaved.piecewise is Some(_))
+  let result = calibrate_auto(reference, device)
+  guard result.auto_selection is Some(selection) else {
+    fail("missing automatic selection")
+  }
+  assert_true(selection.validation is Some(_))
+  assert_eq(result.rejected_ids, ["110"])
+  assert_eq(result.coverage.device_rows_after, 1)
+  assert_eq(result.coverage.max_event_after_s, 0.0)
+}
+
+///|
+test "an overflowing baseline score only removes that score" {
+  let (reference, device) = audit_logs(120, i => i.to_double() * 1.0e-100, i => {
+    if i == 2 {
+      1.0e307
+    } else {
+      i.to_double()
+    }
+  })
+  let report = verify(reference, device)
+  assert_true(report.interleaved.offset_only is None)
+  assert_true(report.interleaved.offset_only_unavailable is Some(_))
+  assert_true(report.interleaved.screened_linear is Some(_))
+  assert_true(report.interleaved.piecewise is Some(_))
+  assert_eq(report.final_fifth.test_count, 24)
+}
+
+///|
+fn curved_reference(i : Int32) -> Double {
+  let t = i.to_double()
+  18.0 + t * 1.00004 + t * t * 0.00000025
+}
+
+///|
+test "unpaired and rejected pulses remain visible without forcing event extrapolation" {
+  let (reference, device) = audit_logs(
+    480,
+    curved_reference,
+    i => if i == 479 { 2000.0 } else { i.to_double() },
+    device_rows="unpaired,2500,\n",
+  )
+  let fitted = calibrate_auto(reference, device)
+  let support = fitted.coverage
+  assert_eq(fitted.rejected_ids, ["479"])
+  assert_eq(support.device_rows_after, 2)
+  assert_eq(support.max_after_s, 2022.0)
+  assert_eq(support.max_event_after_s, 0.0)
+  assert_true(
+    fitted.auto_selection is Some(selection) &&
+    selection.selected_model == "piecewise",
+  )
+}
+
+///|
+test "bad held-out timestamps cannot enlarge the tested horizon" {
+  let (reference, device) = audit_logs(
+    480,
+    curved_reference,
+    i => if i == 479 { 2000.0 } else { i.to_double() },
+    device_rows=",1990,late event\n",
+  )
+  let report = verify(reference, device).final_fifth
+  assert_eq(report.test_count, 96)
+  assert_true(
+    report.tested_after_anchor_s is Some(distance) && distance <= 96.0,
+  )
+  assert_true(
+    report.screened_linear is Some(errors) && errors.max_ms > 1_000_000.0,
+  )
+  let fitted = calibrate_auto(reference, device)
+  assert_eq(fitted.coverage.max_event_after_s, 1512.0)
+  assert_true(
+    fitted.auto_selection is Some(selection) &&
+    selection.selected_model == "linear",
+  )
+}
+
+///|
+test "smooth local drift is retained as signal instead of screened as an outlier" {
+  let (reference, device) = audit_logs(
+    1000,
+    i => {
+      let drift = (i - 799).max(0).to_double()
+      125.0 + i.to_double() + 0.000001 * drift * drift
+    },
+    i => i.to_double(),
+  )
+  let linear = calibrate(reference, device)
+  let fitted = calibrate_piecewise(reference, device)
+  assert_true(fitted.rejected_ids.is_empty())
+  assert_eq(fitted.coverage.usable_pulses, 1000)
+  let t = 925.0
+  let expected = 125.0 + t + 0.000001 * 126.0 * 126.0
+  assert_true(
+    (fitted.model.apply(t) - expected).abs() <
+    (linear.model.apply(t) - expected).abs(),
+  )
+}
+
+///|
+test "80 evenly spaced pulses supply enough piecewise windows" {
+  let (reference, device) = audit_logs(80, i => i.to_double(), i => {
+    i.to_double()
+  })
+  let fitted = calibrate_piecewise(reference, device)
+  assert_eq(fitted.model.correction_knots.length(), 10)
+  assert_eq(fitted.model.apply(25.5), 25.5)
+  assert_true(verify(reference, device).interleaved.piecewise is Some(_))
+}
+
+///|
+test "screening failure has its own diagnostic and keeps ordinary baselines" {
+  let (reference, device) = audit_logs(8, i => i.to_double() * 0.0001, i => {
+    (if i == 4 { 3 } else { i }).to_double() * 0.0001
+  })
+  let fold = verify(reference, device).interleaved
+  assert_true(fold.offset_and_drift is Some(_))
+  assert_true(fold.screened_linear is None)
+  assert_true(
+    fold.screened_unavailable is Some(reason) && reason.contains("Pulse order"),
+  )
+  assert_true(fold.piecewise_unavailable is None)
+}

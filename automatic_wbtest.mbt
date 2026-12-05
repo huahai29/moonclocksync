@@ -62,7 +62,8 @@ test "both operational holdout scores use screened training but retain bad test 
   assert_eq(report.first_fifth.test_count, 96)
   assert_true(
     report.first_fifth.tested_before_anchor_s is Some(distance) &&
-    distance >= 96.0,
+    distance >= 0.0 &&
+    distance < 96.0,
   )
 }
 

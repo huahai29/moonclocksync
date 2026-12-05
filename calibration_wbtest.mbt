@@ -97,7 +97,8 @@ test "held-out data stays out of the fit" {
   assert_eq(result.interleaved.training_count, 8)
   assert_eq(result.interleaved.test_count, 2)
   assert_true(
-    (result.interleaved.offset_and_drift.median_ms - 250.0).abs() < 0.000001,
+    (result.interleaved.offset_and_drift.unwrap().median_ms - 250.0).abs() <
+    0.000001,
   )
   assert_eq(result.final_fifth.test_count, 2)
 }

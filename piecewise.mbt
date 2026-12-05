@@ -21,8 +21,19 @@ fn fit_piecewise(
 ) -> ClockModel raise ClockError {
   let first = inliers[0].device_s
   let span = inliers[inliers.length() - 1].device_s - first
-  let window_count = 12
+  guard span > 0.0 && span.is_finite() else {
+    raise CalibrationError("Piecewise clock span must be finite and positive")
+  }
   let min_window_pulses = 8
+  let count = inliers.length()
+  let window_count = (count / min_window_pulses).min(
+    (count / 512).max(12).min(24),
+  )
+  guard window_count >= 3 else {
+    raise CalibrationError(
+      "Piecewise calibration needs at least three windows with eight usable pulses each",
+    )
+  }
   let windows : Array[ResidualWindow] = Array::makei(window_count, _ => {
     device_times: [],
     corrections: [],
@@ -78,16 +89,24 @@ fn interpolate_correction(
   if time_s <= first.device_time_s {
     return first.correction_s
   }
-  for i in 1..<knots.length() {
-    let right = knots[i]
-    if time_s <= right.device_time_s {
-      let left = knots[i - 1]
-      let fraction = (time_s - left.device_time_s) /
-        (right.device_time_s - left.device_time_s)
-      return (1.0 - fraction) * left.correction_s +
-        fraction * right.correction_s
+  let last = knots[knots.length() - 1]
+  // Keep the global clock rate beyond either end of the knot grid.
+  if time_s >= last.device_time_s {
+    return last.correction_s
+  }
+  let mut low = 0
+  let mut high = knots.length() - 1
+  while high - low > 1 {
+    let middle = low + (high - low) / 2
+    if time_s <= knots[middle].device_time_s {
+      high = middle
+    } else {
+      low = middle
     }
   }
-  // Keep the global clock rate when extending past either end of the knot grid.
-  knots[knots.length() - 1].correction_s
+  let left = knots[low]
+  let right = knots[high]
+  let fraction = (time_s - left.device_time_s) /
+    (right.device_time_s - left.device_time_s)
+  (1.0 - fraction) * left.correction_s + fraction * right.correction_s
 }

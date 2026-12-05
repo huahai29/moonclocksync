@@ -11,9 +11,12 @@ pub struct ErrorSummary {
 pub struct Holdout {
   training_count : Int32
   test_count : Int32
-  offset_only : ErrorSummary
-  offset_and_drift : ErrorSummary
+  offset_only : ErrorSummary?
+  offset_only_unavailable : String?
+  offset_and_drift : ErrorSummary?
+  offset_and_drift_unavailable : String?
   screened_linear : ErrorSummary?
+  screened_unavailable : String?
   screened_training_pulses : Int32?
   tested_before_anchor_s : Double?
   tested_after_anchor_s : Double?
@@ -61,22 +64,59 @@ fn model_errors(
 }
 
 ///|
-fn evaluate(
-  training : Array[Pair],
+fn score(run : () -> ErrorSummary raise ClockError) -> (ErrorSummary?, String?) {
+  (Some(run()), None) catch {
+    CalibrationError(reason) | InvalidInput(_, reason) => (None, Some(reason))
+  }
+}
+
+///|
+/// A holdout pulse contributes to the tested distance only when its observed
+/// time is consistent with the training fit at the training cutoff. Every
+/// pulse still contributes to the error scores below.
+fn tested_distances(
+  fit : ScreenedFit,
   test_set : Array[Pair],
-) -> Holdout raise ClockError {
-  let model = linear_fit(training)
-  let offset = median(training.map(pair => pair.reference_s - pair.device_s))
-  let holdout = {
-    training_count: training.length(),
-    test_count: test_set.length(),
-    offset_only: summarize_errors(
+) -> (Double, Double) {
+  let first = fit.inliers[0].device_s
+  let last = fit.inliers[fit.inliers.length() - 1].device_s
+  let tolerance_s = fit.cutoff_ms.unwrap_or(1.0) / 1_000.0
+  let mut before_s = 0.0
+  let mut after_s = 0.0
+  for pair in test_set {
+    let residual = (fit.linear.apply(pair.device_s) - pair.reference_s).abs()
+    let before = first - pair.device_s
+    let after = pair.device_s - last
+    if residual <= tolerance_s && before.is_finite() && after.is_finite() {
+      before_s = before_s.max(before)
+      after_s = after_s.max(after)
+    }
+  }
+  (before_s, after_s)
+}
+
+///|
+fn evaluate(training : Array[Pair], test_set : Array[Pair]) -> Holdout {
+  let (offset_only, offset_only_unavailable) = score(() => {
+    let offset = median(training.map(pair => pair.reference_s - pair.device_s))
+    summarize_errors(
       test_set.map(pair => {
         (pair.device_s - pair.reference_s + offset).abs() * 1_000.0
       }),
-    ),
-    offset_and_drift: model_errors(model, test_set),
+    )
+  })
+  let (offset_and_drift, offset_and_drift_unavailable) = score(() => {
+    model_errors(linear_fit(training), test_set)
+  })
+  let holdout = {
+    training_count: training.length(),
+    test_count: test_set.length(),
+    offset_only,
+    offset_only_unavailable,
+    offset_and_drift,
+    offset_and_drift_unavailable,
     screened_linear: None,
+    screened_unavailable: None,
     screened_training_pulses: None,
     tested_before_anchor_s: None,
     tested_after_anchor_s: None,
@@ -85,34 +125,26 @@ fn evaluate(
   }
   let fit = fit_screened(training) catch {
     CalibrationError(reason) | InvalidInput(_, reason) =>
-      return { ..holdout, piecewise_unavailable: Some(reason), }
+      return { ..holdout, screened_unavailable: Some(reason), }
   }
-  let screened_linear = model_errors(fit.linear, test_set)
-  let first = fit.inliers[0].device_s
-  let last = fit.inliers[fit.inliers.length() - 1].device_s
-  let (tested_before_anchor_s, tested_after_anchor_s) = test_set.fold(
-    init=(0.0, 0.0),
-    (distances, pair) => {
-      (
-        distances.0.max(first - pair.device_s),
-        distances.1.max(pair.device_s - last),
-      )
-    },
-  )
-  let screened = {
+  let (screened_linear, screened_unavailable) = score(() => {
+    model_errors(fit.linear, test_set)
+  })
+  let (before_s, after_s) = tested_distances(fit, test_set)
+  // Both operational models train on the same screened anchors.
+  let (piecewise, piecewise_unavailable) = score(() => {
+    model_errors(fit_piecewise(fit.inliers, fit.linear), test_set)
+  })
+  {
     ..holdout,
-    screened_linear: Some(screened_linear),
+    screened_linear,
+    screened_unavailable,
     screened_training_pulses: Some(fit.inliers.length()),
-    tested_before_anchor_s: Some(tested_before_anchor_s),
-    tested_after_anchor_s: Some(tested_after_anchor_s),
+    tested_before_anchor_s: Some(before_s),
+    tested_after_anchor_s: Some(after_s),
+    piecewise,
+    piecewise_unavailable,
   }
-  // Both operational models train on the same screened anchors. Every holdout
-  // pulse is scored, including points the fit would have rejected in training.
-  let piecewise = fit_piecewise(fit.inliers, fit.linear) catch {
-    CalibrationError(reason) | InvalidInput(_, reason) =>
-      return { ..screened, piecewise_unavailable: Some(reason), }
-  }
-  { ..screened, piecewise: Some(model_errors(piecewise, test_set)), }
 }
 
 ///|

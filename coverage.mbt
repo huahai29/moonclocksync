@@ -23,6 +23,8 @@ pub struct CalibrationCoverage {
   device_rows_in_knotted_region : Int32?
   max_before_s : Double
   max_after_s : Double
+  max_event_before_s : Double
+  max_event_after_s : Double
 }
 
 ///|
@@ -54,6 +56,9 @@ fn coverage(
   })
   let first = inliers[0].device_s
   let last = inliers[inliers.length() - 1].device_s
+  guard (last - first).is_finite() else {
+    raise CalibrationError("Calibration coverage span overflowed")
+  }
   let mut largest = {
     start_device_s: first,
     end_device_s: inliers[1].device_s,
@@ -78,14 +83,24 @@ fn coverage(
   let mut device_rows_in_long_gaps = 0
   let mut max_before_s = 0.0
   let mut max_after_s = 0.0
+  let mut max_event_before_s = 0.0
+  let mut max_event_after_s = 0.0
   for row in device {
     let time_s = row.time_s
     if time_s < first {
       device_rows_before += 1
-      max_before_s = max_before_s.max(first - time_s)
+      let distance = first - time_s
+      max_before_s = max_before_s.max(distance)
+      if row.pulse_id.is_empty() {
+        max_event_before_s = max_event_before_s.max(distance)
+      }
     } else if time_s > last {
       device_rows_after += 1
-      max_after_s = max_after_s.max(time_s - last)
+      let distance = time_s - last
+      max_after_s = max_after_s.max(distance)
+      if row.pulse_id.is_empty() {
+        max_event_after_s = max_event_after_s.max(distance)
+      }
     } else if inside_gap(long_gaps, time_s) {
       device_rows_in_long_gaps += 1
     }
@@ -111,6 +126,8 @@ fn coverage(
     device_rows_in_knotted_region: None,
     max_before_s,
     max_after_s,
+    max_event_before_s,
+    max_event_after_s,
   }
 }
 
