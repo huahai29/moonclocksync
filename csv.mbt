@@ -70,10 +70,11 @@ fn parse_csv(
             cell.write_char('\n')
           }
         } else {
+          let text = if selected || column == 0 { cell.to_string() } else { "" }
           if selected {
-            fields.push(cell.to_string())
+            fields.push(text)
           }
-          let blank = column == 0 && cell.to_string().trim().is_empty()
+          let blank = column == 0 && text.trim().is_empty()
           csv_row(rows, fields, column + 1, blank, row_line, source)
           if mask.is_empty() && rows.length() == 1 && !keep.is_empty() {
             mask = rows[0].fields.map(field => {
@@ -133,14 +134,15 @@ fn parse_csv(
   if state == Quoted {
     raise InvalidInput(source, "Unclosed quote from line \{row_line}")
   }
+  let text = if selected || column == 0 { cell.to_string() } else { "" }
   if selected {
-    fields.push(cell.to_string())
+    fields.push(text)
   }
   csv_row(
     rows,
     fields,
     column + 1,
-    column == 0 && cell.to_string().trim().is_empty(),
+    column == 0 && text.trim().is_empty(),
     row_line,
     source,
   )

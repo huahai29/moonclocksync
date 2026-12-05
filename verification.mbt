@@ -71,25 +71,77 @@ fn score(run : () -> ErrorSummary raise ClockError) -> (ErrorSummary?, String?) 
 }
 
 ///|
+fn best_residual(
+  fit : ScreenedFit,
+  piecewise : ClockModel?,
+  pair : Pair,
+) -> Double {
+  let linear_err = (fit.linear.apply(pair.device_s) - pair.reference_s).abs()
+  match piecewise {
+    Some(model) =>
+      linear_err.min((model.apply(pair.device_s) - pair.reference_s).abs())
+    None => linear_err
+  }
+}
+
+///|
 /// A holdout pulse contributes to the tested distance only when its observed
-/// time is consistent with the training fit at the training cutoff. Every
-/// pulse still contributes to the error scores below.
+/// time is consistent with the calibration curve and joint local screening.
+/// Every pulse still contributes to the error scores below.
 fn tested_distances(
   fit : ScreenedFit,
+  piecewise : ClockModel?,
   test_set : Array[Pair],
+  options : CalibrationOptions,
 ) -> (Double, Double) {
   let first = fit.inliers[0].device_s
   let last = fit.inliers[fit.inliers.length() - 1].device_s
-  let tolerance_s = fit.cutoff_ms.unwrap_or(1.0) / 1_000.0
+  if test_set
+    .iter()
+    .all(pair => pair.device_s >= first && pair.device_s <= last) {
+    return (0.0, 0.0)
+  }
+  let first_ref = fit.inliers[0].reference_s
+  let last_ref = fit.inliers[fit.inliers.length() - 1].reference_s
+  let tolerance_s = fit.cutoff_ms.unwrap_or(options.outlier_floor_ms) / 1_000.0
+  let combined = fit.inliers.copy()
+  for pair in test_set {
+    combined.push(pair)
+  }
+  combined.sort_by((a, b) => a.reference_s.compare(b.reference_s))
+  let screened_ids : Map[String, Bool]? = try {
+    let (inliers, _, _) = screen_pairs(combined, options)
+    let ids : Map[String, Bool] = Map([])
+    for pair in inliers {
+      ids.set(pair.id, true)
+    }
+    Some(ids)
+  } catch {
+    CalibrationError(_) | InvalidInput(_, _) => None
+  }
   let mut before_s = 0.0
   let mut after_s = 0.0
   for pair in test_set {
-    let residual = (fit.linear.apply(pair.device_s) - pair.reference_s).abs()
     let before = first - pair.device_s
     let after = pair.device_s - last
-    if residual <= tolerance_s && before.is_finite() && after.is_finite() {
-      before_s = before_s.max(before)
-      after_s = after_s.max(after)
+    if !(before.is_finite() && after.is_finite()) {
+      continue
+    }
+    let residual = best_residual(fit, piecewise, pair)
+    let distance_out = before.max(after).max(0.0)
+    let accepted = match screened_ids {
+      Some(ids) =>
+        ids.contains(pair.id) &&
+        residual <= tolerance_s.max(0.01 * distance_out)
+      None => residual <= tolerance_s
+    }
+    if accepted {
+      if before > 0.0 && pair.reference_s < first_ref {
+        before_s = before_s.max(before)
+      }
+      if after > 0.0 && pair.reference_s > last_ref {
+        after_s = after_s.max(after)
+      }
     }
   }
   (before_s, after_s)
@@ -136,11 +188,21 @@ fn evaluate(
   let (screened_linear, screened_unavailable) = score(() => {
     model_errors(fit.linear, test_set)
   })
-  let (before_s, after_s) = tested_distances(fit, test_set)
   // Both operational models train on the same screened anchors.
-  let (piecewise, piecewise_unavailable) = score(() => {
-    model_errors(fit_piecewise(fit.inliers, fit.linear, options), test_set)
-  })
+  let mut piecewise_model : ClockModel? = None
+  let mut piecewise : ErrorSummary? = None
+  let mut piecewise_unavailable : String? = None
+  try {
+    let model = fit_piecewise(fit.inliers, fit.linear, options)
+    piecewise_model = Some(model)
+    piecewise = Some(model_errors(model, test_set))
+  } catch {
+    CalibrationError(reason) | InvalidInput(_, reason) =>
+      piecewise_unavailable = Some(reason)
+  }
+  let (before_s, after_s) = tested_distances(
+    fit, piecewise_model, test_set, options,
+  )
   {
     ..holdout,
     screened_linear,

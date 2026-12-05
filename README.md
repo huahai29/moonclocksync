@@ -73,7 +73,7 @@ moon run --target js cmd/main -- apply alignment.json another-device.csv convert
 moon run --target js cmd/main -- --version
 ```
 
-`apply` 可读取独立模型 JSON 或 `align`、`align-edges` 生成的完整报告。输入设备文件使用同一设备时钟和标准 CSV 格式。输出只包含转换后的设备记录，不重新拟合。MoonBit 库提供 `Event::new`、`EdgeTrace::from_pulse_times` 和 `ClockModel::invert`，也支持通过 `FromJson` 读取经校验的模型。
+`apply` 可读取独立模型 JSON 或 `align`、`align-edges` 生成的完整报告。输入设备文件使用同一设备时钟和标准 CSV 格式；如果只转换普通事件，也可以只提供 `device_time_s` 和 `event` 列而省略 `pulse_id`。输出只包含转换后的设备记录，不重新拟合。MoonBit 库提供 `Event::new`、`read_device_log`、`EdgeTrace::from_pulse_times` 和 `ClockModel::invert`，也支持通过 `FromJson` 读取经校验的模型。
 
 在不支持硬链接的文件系统上，可以显式加 `--portable-output`。硬链接不可用时，工具会以独占方式复制，已有文件仍受保护。复制过程可能被其他程序看到。
 
@@ -137,7 +137,7 @@ moon run --target js cmd/main -- align-edges examples/edge-reference.csv example
 
 `align-edges` 至少需要三对脉冲，成功后同时输出 `matching` 和 `calibration` 两部分 JSON。可以在输出路径后加 `--piecewise` 或 `--auto`。如果当前配对太少，`match-edges` 仍会输出配对诊断。
 
-配对报告的 `intervals` 列出每组相邻可信锚点的时间跨度和估算 ppm。可用 `--max-rate-ppm` 输入独立测得的最大绝对速率误差，检查锚点并收窄搜索范围。已知速率界限时，可加 `--refine`，用首轮通过物理范围校验、双方唯一且残差较小的配对细分区间。第二轮只有在保留首轮全部配对时才会采用。
+配对报告的 `intervals` 列出每组相邻可信锚点的时间跨度和估算 ppm。可用 `--max-rate-ppm` 输入独立测得的最大绝对速率误差，检查锚点并收窄搜索范围。已知速率界限时，可加 `--refine`，迭代细化区间（最多 16 轮，使用通过物理范围校验、双方唯一且残差较小的配对作为新锚点）。每轮只有在保留上一轮全部配对且不减少总配对数时才会采用。
 
 `--extrapolate-s` 接受最多尝试向锚点外匹配多少秒，要求同时提供 `--max-rate-ppm`。实际搜索距离还受相邻可信锚点区间跨度限制，报告单独列出 `extrapolated_pairs`。速率界限需要来自设备规格或独立测量。周期脉冲仍需靠可信锚点消除整周期错位。
 

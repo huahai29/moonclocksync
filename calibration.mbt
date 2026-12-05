@@ -179,7 +179,13 @@ fn local_residual(
     let span = pairs[b].reference_s - pairs[a].reference_s
     if span > 0.0 && span.is_finite() {
       let fraction = (pairs[i].reference_s - pairs[a].reference_s) / span
-      let estimate = residuals[a] + fraction * (residuals[b] - residuals[a])
+      let estimate = if fraction < -2.0 {
+        residuals[a]
+      } else if fraction > 3.0 {
+        residuals[b]
+      } else {
+        residuals[a] + fraction * (residuals[b] - residuals[a])
+      }
       if estimate.is_finite() {
         estimates.push(estimate)
       }

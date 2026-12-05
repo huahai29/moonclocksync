@@ -24,26 +24,47 @@ pub fn Event::new(
 }
 
 ///|
-/// Parse a UTF-8 device log with required pulse_id and device_time_s columns.
-pub fn read_log(
+fn read_log_with(
   input : String,
-  source~ : String = "input",
+  source : String,
+  require_pulse_id : Bool,
 ) -> Array[Event] raise ClockError {
   let table = read_csv_table(input, source, [
     "pulse_id", "device_time_s", "event",
   ])
-  guard (table.columns.get("pulse_id"), table.columns.get("device_time_s"))
-    is (Some(id_col), Some(time_col)) else {
+  guard table.columns.get("device_time_s") is Some(time_col) else {
     raise InvalidInput(
-      source, "CSV requires pulse_id and device_time_s columns",
+      source,
+      if require_pulse_id {
+        "CSV requires pulse_id and device_time_s columns"
+      } else {
+        "CSV requires device_time_s and pulse_id or event columns"
+      },
     )
   }
+  let id_col = table.columns.get("pulse_id")
   let label_col = table.columns.get("event")
+  if require_pulse_id {
+    guard id_col is Some(_) else {
+      raise InvalidInput(
+        source, "CSV requires pulse_id and device_time_s columns",
+      )
+    }
+  } else {
+    guard id_col is Some(_) || label_col is Some(_) else {
+      raise InvalidInput(
+        source, "CSV requires device_time_s and pulse_id or event columns",
+      )
+    }
+  }
   let known : Map[String, Int32] = Map([])
   let events : Array[Event] = []
   for row in table.rows {
     let here = check_csv_row(row, table.width, source)
-    let pulse_id = row.fields[id_col].trim().to_owned()
+    let pulse_id = match id_col {
+      Some(i) => row.fields[i].trim().to_owned()
+      None => ""
+    }
     let time_s = read_timestamp(row.fields[time_col], here)
     let label = match label_col {
       Some(i) => row.fields[i]
@@ -64,6 +85,24 @@ pub fn read_log(
     events.push({ pulse_id, time_s, label, })
   }
   events
+}
+
+///|
+/// Parse a UTF-8 device log with required pulse_id and device_time_s columns.
+pub fn read_log(
+  input : String,
+  source~ : String = "input",
+) -> Array[Event] raise ClockError {
+  read_log_with(input, source, true)
+}
+
+///|
+/// Parse a UTF-8 device log where pulse_id is optional if an event column is present.
+pub fn read_device_log(
+  input : String,
+  source~ : String = "input",
+) -> Array[Event] raise ClockError {
+  read_log_with(input, source, false)
 }
 
 ///|

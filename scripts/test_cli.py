@@ -64,6 +64,15 @@ class CliTest(unittest.TestCase):
             original_device_rows = [r for r in csv.DictReader(handle) if r["source"] == "device"]
         self.assertEqual(applied["applied_rows"], len(rows))
         self.assertEqual(rows, original_device_rows)
+        event_only = self.emit("events.csv", ["device_time_s", "event"], [(25.01, "phase A")])
+        event_out = self.work / "events-applied.csv"
+        event_applied = self.json_cli("apply", report_path, event_only, event_out)
+        self.assertEqual(event_applied["applied_rows"], 1)
+        with event_out.open(encoding="utf-8", newline="") as handle:
+            event_rows = list(csv.DictReader(handle))
+        self.assertEqual(len(event_rows), 1)
+        self.assertEqual(event_rows[0]["pulse_id"], "")
+        self.assertEqual(event_rows[0]["event"], "phase A")
 
     def test_explicit_portable_output_still_refuses_overwrite(self):
         preload = self.work / "no-links.cjs"

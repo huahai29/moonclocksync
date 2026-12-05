@@ -43,7 +43,7 @@ extern "js" fn write_new(
   #|       fs.writeFileSync(staging, contents, {encoding:'utf8', flag:'wx'});
   #|       try { fs.linkSync(staging, path); }
   #|       catch (error) {
-  #|         if (!['EPERM','ENOSYS','ENOTSUP','EOPNOTSUPP','EXDEV'].includes(error.code)) throw error;
+  #|         if (!['EPERM','ENOSYS','ENOTSUP','EOPNOTSUPP','EXDEV','EINVAL'].includes(error.code)) throw error;
   #|         if (!portable) throw new Error('hard-link publication failed (' + error.code + '); choose a different output location or use --portable-output');
   #|         fs.copyFileSync(staging, path, fs.constants.COPYFILE_EXCL);
   #|       }
@@ -75,7 +75,7 @@ fn load(path : String) -> Array[@clock.Event] raise @clock.ClockError {
 }
 
 ///|
-let version : String = "0.6.0"
+let version : String = "0.6.1"
 
 ///|
 let usage : String =
@@ -301,7 +301,10 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
     }
     ("apply", [model_path, device_path, output]) => {
       let model = @clock.read_clock_model(read_json(model_path))
-      let device = load(device_path)
+      let device = @clock.read_device_log(
+        read_text(device_path),
+        source=device_path,
+      )
       write_timeline([], device, model, output, options.portable_output)
       { "applied_rows": Json(device.length()) }
     }

@@ -145,3 +145,97 @@ test "typed event arrays enforce unique pulse identifiers during calibration" {
   }
   assert_true(rejected)
 }
+
+///|
+test "extrapolation guard zone keeps competing pulses outside the active horizon" {
+  let options = {
+    ..EdgeMatchingOptions::default(),
+    extrapolate_s: 10.0,
+    max_rate_ppm: Some(1000.0),
+  }
+  // Reference partner just outside the 10s horizon plus an active decoy inside.
+  let ref1 = EdgeTrace::from_pulse_times([9.999, 10.004, 20.0, 40.0])
+  let dev1 = EdgeTrace::from_pulse_times([10.001, 20.0, 40.0])
+  let anchors1 = [
+    { reference_pulse: 3, device_pulse: 2, },
+    { reference_pulse: 4, device_pulse: 3, },
+  ]
+  let m1 = match_edges_configured(ref1, dev1, anchors1, 5.0, options)
+  assert_eq(m1.report.extrapolated_pairs, 0)
+  assert_eq(m1.report.device.ambiguous, 1)
+  assert_eq(m1.report.device.outside_anchor_span, 0)
+  assert_eq(m1.report.reference.ambiguous, 1)
+  assert_eq(m1.report.reference.outside_anchor_span, 1)
+
+  // Symmetric: device partner just outside the 10s horizon plus an active decoy inside.
+  let ref2 = EdgeTrace::from_pulse_times([10.001, 20.0, 40.0])
+  let dev2 = EdgeTrace::from_pulse_times([9.999, 10.004, 20.0, 40.0])
+  let anchors2 = [
+    { reference_pulse: 2, device_pulse: 3, },
+    { reference_pulse: 3, device_pulse: 4, },
+  ]
+  let m2 = match_edges_configured(ref2, dev2, anchors2, 5.0, options)
+  assert_eq(m2.report.extrapolated_pairs, 0)
+  assert_eq(m2.report.reference.ambiguous, 1)
+  assert_eq(m2.report.reference.outside_anchor_span, 0)
+  assert_eq(m2.report.device.ambiguous, 1)
+  assert_eq(m2.report.device.outside_anchor_span, 1)
+}
+
+///|
+test "out-of-tolerance single edge candidate is classified as no_candidate" {
+  let reference = EdgeTrace::from_pulse_times([0.0, 1.010, 10.0])
+  let device = EdgeTrace::from_pulse_times([0.0, 1.000, 10.0])
+  let anchors = [
+    { reference_pulse: 1, device_pulse: 1, },
+    { reference_pulse: 3, device_pulse: 3, },
+  ]
+  let options = {
+    ..EdgeMatchingOptions::default(),
+    max_rate_ppm: Some(50000.0),
+  }
+  let report = match_edges_configured(reference, device, anchors, 2.0, options).report
+  assert_eq(report.inferred_pairs, 0)
+  assert_eq(report.reference.no_candidate, 1)
+  assert_eq(report.device.no_candidate, 1)
+  assert_eq(report.reference.ambiguous, 0)
+  assert_eq(report.device.ambiguous, 0)
+}
+
+///|
+test "multi-pass edge refinement converges across long intervals" {
+  let times = Array::makei(100, i => i.to_double())
+  let reference = EdgeTrace::from_pulse_times(times)
+  let device = EdgeTrace::from_pulse_times(times)
+  let anchors = [
+    { reference_pulse: 1, device_pulse: 1, },
+    { reference_pulse: 100, device_pulse: 100, },
+  ]
+  let options = {
+    ..EdgeMatchingOptions::default(),
+    max_rate_ppm: Some(100000.0),
+  }
+  let coarse = match_edges_configured(reference, device, anchors, 5.0, options)
+  let refined = match_edges_configured(reference, device, anchors, 5.0, {
+    ..options,
+    refine: true,
+  })
+  assert_true(coarse.report.inferred_pairs < 30)
+  assert_eq(refined.report.inferred_pairs, 98)
+}
+
+///|
+test "read_device_log accepts event-only CSVs and requires pulse_id or event" {
+  let events = read_device_log("device_time_s,event\n10,start\n20,stop\n")
+  assert_eq(events.length(), 2)
+  assert_eq(events[0].pulse_id, "")
+  assert_eq(events[0].label, "start")
+  let rejected = try {
+    ignore(read_device_log("device_time_s,other\n10,x\n"))
+    false
+  } catch {
+    InvalidInput(_, _) => true
+    _ => false
+  }
+  assert_true(rejected)
+}

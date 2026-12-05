@@ -108,6 +108,10 @@ priv struct MatchInterval {
   r_end : Int32
   d_begin : Int32
   d_end : Int32
+  r_active_begin : Int32
+  r_active_end : Int32
+  d_active_begin : Int32
+  d_active_end : Int32
   r0 : Double
   d0 : Double
   r_span : Double
@@ -172,14 +176,18 @@ fn match_interval(
     coverage[r] = count
   }
   for j, window in windows.iter2() {
+    let d = area.d_begin + j
+    let d_active = d >= area.d_active_begin && d < area.d_active_end
     let candidates = window.past - window.first
     if candidates == 0 {
-      device.no_candidate += 1
+      if d_active {
+        device.no_candidate += 1
+      }
     } else if candidates == 1 && coverage[window.first - area.r_begin] == 1 {
       let r = window.first
-      let d = area.d_begin + j
+      let r_active = r >= area.r_active_begin && r < area.r_active_end
       let residual = (reference.times[r] - area.r0 - window.expected_s).abs()
-      if residual <= tolerance {
+      if d_active && r_active && residual <= tolerance {
         set_pair(reference, device, r, d)
         inferred.count += 1
         inferred.max_residual_s = inferred.max_residual_s.max(residual)
@@ -190,13 +198,16 @@ fn match_interval(
           )
         }
       } else {
-        device.ambiguous += 1
+        if d_active {
+          device.no_candidate += 1
+        }
+        coverage[r - area.r_begin] = 0
       }
-    } else {
+    } else if d_active {
       device.ambiguous += 1
     }
   }
-  for r in area.r_begin..<area.r_end {
+  for r in area.r_active_begin..<area.r_active_end {
     if coverage[r - area.r_begin] == 0 {
       reference.no_candidate += 1
     } else if reference.ids[r].is_empty() {
@@ -219,11 +230,19 @@ fn bracket(
   guard r_span.is_finite() && d_span.is_finite() else {
     raise CalibrationError("Trusted anchor interval overflowed")
   }
+  let r_begin = first.reference_pulse
+  let r_end = last.reference_pulse - 1
+  let d_begin = first.device_pulse
+  let d_end = last.device_pulse - 1
   {
-    r_begin: first.reference_pulse,
-    r_end: last.reference_pulse - 1,
-    d_begin: first.device_pulse,
-    d_end: last.device_pulse - 1,
+    r_begin,
+    r_end,
+    d_begin,
+    d_end,
+    r_active_begin: r_begin,
+    r_active_end: r_end,
+    d_active_begin: d_begin,
+    d_active_end: d_end,
     r0,
     d0,
     r_span,
@@ -277,40 +296,87 @@ fn extend_matching(
   let ending = bracket(reference, device, trusted[index - 1], last)
   let before_limit = horizon.min(start.r_span).min(start.d_span)
   let after_limit = horizon.min(ending.r_span).min(ending.d_span)
-  let mut r_begin = first.reference_pulse - 1
-  let mut d_begin = first.device_pulse - 1
-  let mut r_end = last.reference_pulse
-  let mut d_end = last.device_pulse
-  let r_last = reference.times[r_end - 1]
-  let d_last = device.times[d_end - 1]
-  while r_begin > 0 && start.r0 - reference.times[r_begin - 1] <= before_limit {
-    r_begin -= 1
+  let mut r_active_begin = first.reference_pulse - 1
+  let mut d_active_begin = first.device_pulse - 1
+  let mut r_active_end = last.reference_pulse
+  let mut d_active_end = last.device_pulse
+  let r_last = reference.times[r_active_end - 1]
+  let d_last = device.times[d_active_end - 1]
+  while r_active_begin > 0 &&
+        start.r0 - reference.times[r_active_begin - 1] <= before_limit {
+    r_active_begin -= 1
   }
-  while d_begin > 0 && start.d0 - device.times[d_begin - 1] <= before_limit {
-    d_begin -= 1
+  while d_active_begin > 0 &&
+        start.d0 - device.times[d_active_begin - 1] <= before_limit {
+    d_active_begin -= 1
   }
-  while r_end < reference.times.length() &&
-        reference.times[r_end] - r_last <= after_limit {
-    r_end += 1
+  while r_active_end < reference.times.length() &&
+        reference.times[r_active_end] - r_last <= after_limit {
+    r_active_end += 1
   }
-  while d_end < device.times.length() &&
-        device.times[d_end] - d_last <= after_limit {
-    d_end += 1
+  while d_active_end < device.times.length() &&
+        device.times[d_active_end] - d_last <= after_limit {
+    d_active_end += 1
+  }
+  // Scan a guard band beyond the horizon so boundary pulses keep their true competitors.
+  let before_guard_r = before_limit * (1.0 + bound) + tolerance
+  let before_guard_d = (before_limit + tolerance) / (1.0 - bound)
+  let after_guard_r = after_limit * (1.0 + bound) + tolerance
+  let after_guard_d = (after_limit + tolerance) / (1.0 - bound)
+  let mut r_scan_begin = r_active_begin
+  let mut d_scan_begin = d_active_begin
+  let mut r_scan_end = r_active_end
+  let mut d_scan_end = d_active_end
+  while r_scan_begin > 0 &&
+        (
+          !before_guard_r.is_finite() ||
+          start.r0 - reference.times[r_scan_begin - 1] <= before_guard_r
+        ) {
+    r_scan_begin -= 1
+  }
+  while d_scan_begin > 0 &&
+        (
+          !before_guard_d.is_finite() ||
+          start.d0 - device.times[d_scan_begin - 1] <= before_guard_d
+        ) {
+    d_scan_begin -= 1
+  }
+  while r_scan_end < reference.times.length() &&
+        (
+          !after_guard_r.is_finite() ||
+          reference.times[r_scan_end] - r_last <= after_guard_r
+        ) {
+    r_scan_end += 1
+  }
+  while d_scan_end < device.times.length() &&
+        (
+          !after_guard_d.is_finite() ||
+          device.times[d_scan_end] - d_last <= after_guard_d
+        ) {
+    d_scan_end += 1
   }
   let before = {
     ..start,
-    r_begin,
-    d_begin,
+    r_begin: r_scan_begin,
+    d_begin: d_scan_begin,
     r_end: first.reference_pulse - 1,
     d_end: first.device_pulse - 1,
+    r_active_begin,
+    d_active_begin,
+    r_active_end: first.reference_pulse - 1,
+    d_active_end: first.device_pulse - 1,
     bracketed: false,
   }
   let after = {
     ..ending,
     r_begin: last.reference_pulse,
     d_begin: last.device_pulse,
-    r_end,
-    d_end,
+    r_end: r_scan_end,
+    d_end: d_scan_end,
+    r_active_begin: last.reference_pulse,
+    d_active_begin: last.device_pulse,
+    r_active_end,
+    d_active_end,
     r0: r_last,
     d0: d_last,
     bracketed: false,
@@ -328,8 +394,8 @@ fn extend_matching(
     )
   }
   (
-    r_begin + reference.times.length() - r_end,
-    d_begin + device.times.length() - d_end,
+    r_active_begin + reference.times.length() - r_active_end,
+    d_active_begin + device.times.length() - d_active_end,
   )
 }
 
@@ -446,53 +512,67 @@ pub fn match_edges_configured(
       })
     }
   }
-  let promoted : Array[PulseAnchor] = []
-  let original = run_intervals(
-    ref_side,
-    dev_side,
-    anchors,
+  let mut current_anchors = anchors
+  let mut current_ref = ref_side
+  let mut current_dev = dev_side
+  let mut current_promoted : Array[PulseAnchor] = []
+  let mut current_inferred = run_intervals(
+    current_ref,
+    current_dev,
+    current_anchors,
     tolerance_s,
     bound,
-    promoted,
+    current_promoted,
     options.refine,
   )
-  let (ref_side, dev_side, inferred) = if promoted.is_empty() {
-    (ref_side, dev_side, original)
-  } else {
-    let refined_ref = MatchSide::new(reference.pulse_times)
-    let refined_dev = MatchSide::new(device.pulse_times)
-    let combined = anchors.copy()
-    for anchor in promoted {
-      combined.push(anchor)
+  let mut promoted_total = 0
+  let mut promoted_max_residual = 0.0
+  for _round in 0..<16 {
+    if current_promoted.is_empty() {
+      break
     }
-    combined.sort_by_key(anchor => anchor.reference_pulse)
-    let second = run_intervals(
-      refined_ref,
-      refined_dev,
-      combined,
-      tolerance_s,
-      bound,
-      [],
-      false,
+    let next_ref = MatchSide::new(reference.pulse_times)
+    let next_dev = MatchSide::new(device.pulse_times)
+    let next_anchors = current_anchors.copy()
+    for anchor in current_promoted {
+      next_anchors.push(anchor)
+    }
+    next_anchors.sort_by_key(anchor => anchor.reference_pulse)
+    let next_promoted : Array[PulseAnchor] = []
+    let next_inferred = run_intervals(
+      next_ref, next_dev, next_anchors, tolerance_s, bound, next_promoted, true,
     )
-    second.count += promoted.length()
-    second.max_residual_s = second.max_residual_s.max(
-      original.promoted_residual_s,
+    let next_promoted_total = promoted_total + current_promoted.length()
+    let next_promoted_max_residual = promoted_max_residual.max(
+      current_inferred.promoted_residual_s,
     )
-    // Spare a well-supported first pass from losing pairs in a narrower pass.
+    next_inferred.count += next_promoted_total
+    next_inferred.max_residual_s = next_inferred.max_residual_s.max(
+      next_promoted_max_residual,
+    )
+    // Spare a well-supported pass from losing pairs in a narrower pass.
     let mut preserved = true
-    for i, id in dev_side.ids.iter2() {
-      if !id.is_empty() && id != refined_dev.ids[i] {
+    for i, id in current_dev.ids.iter2() {
+      if !id.is_empty() && id != next_dev.ids[i] {
         preserved = false
         break
       }
     }
-    if preserved && second.count >= original.count {
-      (refined_ref, refined_dev, second)
+    if preserved && next_inferred.count >= current_inferred.count {
+      current_anchors = next_anchors
+      current_ref = next_ref
+      current_dev = next_dev
+      current_inferred = next_inferred
+      current_promoted = next_promoted
+      promoted_total = next_promoted_total
+      promoted_max_residual = next_promoted_max_residual
     } else {
-      (ref_side, dev_side, original)
+      break
     }
   }
+  let (ref_side, dev_side, inferred) = (
+    current_ref, current_dev, current_inferred,
+  )
   let first = anchors[0]
   let last = anchors[anchors.length() - 1]
   let interior_count = inferred.count

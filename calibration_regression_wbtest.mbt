@@ -178,3 +178,55 @@ test "screening failure has its own diagnostic and keeps ordinary baselines" {
   )
   assert_true(fold.piecewise_unavailable is None)
 }
+
+///|
+test "boundary gaps do not amplify local residual jitter into false rejections" {
+  let jitter = (i : Int32) => if i % 2 == 0 { 0.00005 } else { -0.00005 }
+  let (lead_ref, lead_dev) = audit_logs(
+    81,
+    i => (if i == 0 { 0.0 } else { 999.0 + i.to_double() }) + jitter(i),
+    i => if i == 0 { 0.0 } else { 999.0 + i.to_double() },
+  )
+  assert_true(calibrate(lead_ref, lead_dev).rejected_ids.is_empty())
+
+  let (trail_ref, trail_dev) = audit_logs(
+    81,
+    i => (if i == 80 { 1079.0 } else { i.to_double() }) + jitter(i),
+    i => if i == 80 { 1079.0 } else { i.to_double() },
+  )
+  assert_true(calibrate(trail_ref, trail_dev).rejected_ids.is_empty())
+
+  let (bad_ref, bad_dev) = audit_logs(
+    81,
+    i => {
+      let base = if i == 0 { 0.0 } else { 999.0 + i.to_double() }
+      base + (if i == 0 { 0.05 } else { jitter(i) })
+    },
+    i => if i == 0 { 0.0 } else { 999.0 + i.to_double() },
+  )
+  assert_eq(calibrate(bad_ref, bad_dev).rejected_ids, ["0"])
+}
+
+///|
+test "tested distances preserve smooth nonlinear drift horizons" {
+  let (curved_ref, curved_dev) = audit_logs(480, curved_reference, i => {
+    i.to_double()
+  })
+  let curved_report = verify(curved_ref, curved_dev)
+  assert_eq(curved_report.first_fifth.tested_before_anchor_s, Some(96.0))
+  assert_eq(curved_report.final_fifth.tested_after_anchor_s, Some(96.0))
+
+  let (drift_ref, drift_dev) = audit_logs(
+    1000,
+    i => {
+      let drift = (i - 799).max(0).to_double()
+      125.0 + i.to_double() + 0.000001 * drift * drift
+    },
+    i => i.to_double(),
+  )
+  let drift_report = verify(drift_ref, drift_dev)
+  assert_true(
+    drift_report.final_fifth.tested_after_anchor_s is Some(distance) &&
+    distance >= 195.0,
+  )
+}
