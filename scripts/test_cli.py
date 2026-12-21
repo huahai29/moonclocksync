@@ -149,6 +149,38 @@ class CliTest(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(float(rows[0]["aligned_time_s"]), 15.0)
 
+    def test_help_option_terminator_duplicate_json_keys_and_empty_output(self):
+        help_out = self.run_cli("--help").stdout
+        self.assertIn("MoonClockSync", help_out)
+        self.assertIn("align-edges", help_out)
+
+        # Paths starting with "--" work after the "--" option terminator.
+        dashed_dev = self.work / "--device.csv"
+        dashed_dev.write_bytes(DEVICE.read_bytes())
+        dashed_out = self.work / "--timeline.csv"
+        aligned = self.json_cli("align", "--", REFERENCE, dashed_dev, dashed_out)
+        self.assertEqual(aligned["matched_pulses"], 10)
+        self.assertTrue(dashed_out.is_file())
+
+        # Duplicate JSON keys are rejected in both --config and apply model JSON.
+        dup_cfg = self.work / "dup-config.json"
+        dup_cfg.write_text('{"mad_multiplier":5,"mad_multiplier":6}', encoding="utf-8")
+        self.run_cli("verify", "--config", dup_cfg, REFERENCE, DEVICE, status=2)
+        dup_model = self.work / "dup-model.json"
+        dup_model.write_text(
+            '{"device_origin_s":0,"reference_origin_s":0,"rate":1,"rate":2}',
+            encoding="utf-8",
+        )
+        self.run_cli("apply", dup_model, DEVICE, self.work / "dup-out.csv", status=2)
+        self.assertFalse((self.work / "dup-out.csv").exists())
+
+        # Empty output path fails cleanly without leaving staging directories.
+        before_temp = set(Path(".").glob(".moonclocksync-*"))
+        empty_err = self.run_cli("align", REFERENCE, DEVICE, "", status=2).stderr
+        self.assertIn("empty", empty_err.lower())
+        after_temp = set(Path(".").glob(".moonclocksync-*"))
+        self.assertEqual(before_temp, after_temp)
+
 
 if __name__ == "__main__":
     unittest.main()

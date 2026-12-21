@@ -7,7 +7,8 @@
 - 新增单一版本与源码指纹生成脚本 `scripts/version.mjs` 与 `version.mbt`（公开 `version()` 与 `provenance_json()`）；CLI 报告 JSON 附带 `generator` 字段，消除 `cmd/main` 硬编码版本号。
 - 修复 `edge_log.mbt` 中已弃用的 `@string.parse_int(..., base=10)` 参数为 `radix=10`，全项目零警告通过 `moon check --deny-warn --target all`。
 - 新增纯 MoonBit 库示例 `examples/library`，在 CI 中通过 `wasm-gc` 后端运行验证。
-- 新增四后端测试（`js`、`wasm-gc`、`wasm`、`native`）、核心库行覆盖率门禁（`scripts/coverage.mjs` + `tests/coverage-budget.json`）、独立高精 Python 数值对照（`tests/oracle.py`）和 Windows/Linux 跨平台一致性清单比对（`tests/consistency.mjs` + `tests/consistency.check.mjs`）。
+- 新增四后端测试（`js`、`wasm-gc`、`wasm`、`native`）、固定种子随机属性测试（`property_wbtest.mbt`）、16k–20k 脉冲规模守卫测试（`performance_wbtest.mbt`）、核心库行覆盖率门禁（96.52%，上限 30 未覆盖行）、文档契约检查（`tests/readme-check.mjs`）、独立高精 Python 数值对照（`tests/oracle.py`）和 Windows/Linux 跨平台一致性清单比对（`tests/consistency.mjs` + `tests/consistency.check.mjs`）。
+- 强化 CLI 空输出路径校验（不创建临时目录即报错），补充 `--` 选项终止符、重复 JSON 键拒绝与 `--help` 测试。
 - 新增 `.gitattributes`、`.moonignore`、`CONTRIBUTING.md` 以及 `docs/` 契约、安全交付与验证文档。
 
 ### 核心库契约与安全加固

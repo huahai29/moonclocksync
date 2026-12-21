@@ -1,0 +1,112 @@
+#!/usr/bin/env node
+/*
+ * Verify documentation links, option table completeness, and README quick-start commands.
+ */
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const moon = process.env.MOON || (process.platform === 'win32' ? 'moon.exe' : 'moon');
+
+function checkMarkdownLinks(relPath) {
+  const full = join(root, relPath);
+  const text = readFileSync(full, 'utf8');
+  const linkRe = /\[[^\]]+\]\(([^)]+)\)/g;
+  let checked = 0;
+  for (const match of text.matchAll(linkRe)) {
+    const raw = match[1].trim();
+    if (!raw || raw.startsWith('#') || /^https?:\/\//i.test(raw) || raw.startsWith('mailto:')) {
+      continue;
+    }
+    const targetPath = raw.split('#')[0];
+    if (!targetPath) continue;
+    const resolved = resolve(dirname(full), decodeURIComponent(targetPath));
+    assert.ok(existsSync(resolved), `${relPath}: broken local link -> ${raw}`);
+    checked += 1;
+  }
+  return checked;
+}
+
+function checkOptionsDocumented() {
+  const optionsSrc = readFileSync(join(root, 'options.mbt'), 'utf8');
+  const structBlock = optionsSrc.match(/pub\(all\)\s+struct\s+CalibrationOptions\s*\{([\s\S]*?)\}/);
+  assert.ok(structBlock, 'Could not locate CalibrationOptions struct in options.mbt');
+  const fields = [...structBlock[1].matchAll(/^\s*([a-z_][a-z0-9_]*)\s*:/gm)].map(m => m[1]);
+  assert.ok(fields.length >= 8, `Expected >= 8 CalibrationOptions fields, got ${fields.length}`);
+  const readme = readFileSync(join(root, 'README.md'), 'utf8');
+  for (const field of fields) {
+    assert.ok(readme.includes(`\`${field}\``), `README.md is missing CalibrationOptions field: ${field}`);
+  }
+  return fields.length;
+}
+
+function runCli(...args) {
+  const completed = spawnSync(moon, ['run', '--target', 'js', 'cmd/main', '--', ...args], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 90_000,
+  });
+  assert.equal(completed.status, 0, `${args.join(' ')} failed: ${completed.stderr}`);
+  return completed.stdout;
+}
+
+function checkQuickStartCommands() {
+  const work = mkdtempSync(join(tmpdir(), 'moonclocksync-readme-'));
+  try {
+    const timeline = join(work, 'timeline.csv');
+    const aligned = JSON.parse(runCli('align', 'examples/reference.csv', 'examples/device.csv', timeline));
+    assert.equal(aligned.matched_pulses, 10);
+    assert.ok(Math.abs(aligned.drift_ppm - 50.0) < 1e-3);
+
+    const verified = JSON.parse(runCli('verify', 'examples/reference.csv', 'examples/device.csv'));
+    assert.equal(verified.matched_pulses, 10);
+
+    const reportPath = join(work, 'alignment.json');
+    writeFileSync(reportPath, JSON.stringify(aligned), 'utf8');
+    const appliedOut = join(work, 'converted.csv');
+    const applied = JSON.parse(runCli('apply', reportPath, 'examples/device.csv', appliedOut));
+    assert.equal(applied.applied_rows, 11);
+
+    const edges = JSON.parse(
+      runCli('match-edges', 'examples/edge-reference.csv', 'examples/edge-device.csv', 'examples/edge-anchors.csv', '5'),
+    );
+    assert.equal(edges.trusted_pairs, 2);
+    assert.equal(edges.inferred_pairs, 2);
+
+    const edgeTimeline = join(work, 'edge-timeline.csv');
+    const alignedEdges = JSON.parse(
+      runCli(
+        'align-edges',
+        'examples/edge-reference.csv',
+        'examples/edge-device.csv',
+        'examples/edge-anchors.csv',
+        '5',
+        edgeTimeline,
+      ),
+    );
+    assert.equal(alignedEdges.calibration.matched_pulses, 4);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+const markdownFiles = [
+  'README.md',
+  'CHANGELOG.md',
+  'CONTRIBUTING.md',
+  ...readdirSync(join(root, 'docs'))
+    .filter(name => name.endsWith('.md'))
+    .map(name => join('docs', name)),
+];
+let totalLinks = 0;
+for (const file of markdownFiles) {
+  totalLinks += checkMarkdownLinks(file);
+}
+const optionCount = checkOptionsDocumented();
+checkQuickStartCommands();
+console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 5 CLI flows.`);

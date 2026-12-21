@@ -35,6 +35,7 @@ extern "js" fn write_new(
 ) -> String =
   #| (path, contents, portable) => {
   #|   try {
+  #|     if (!path) throw new Error('output path must not be empty');
   #|     const fs = process.getBuiltinModule('node:fs');
   #|     const paths = process.getBuiltinModule('node:path');
   #|     const folder = fs.mkdtempSync(paths.join(paths.dirname(path), '.moonclocksync-'));

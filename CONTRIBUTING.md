@@ -25,6 +25,7 @@ moon test --target native -p huahai29/moonclocksync
 moon run examples/library --target wasm-gc
 node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs
 node scripts/coverage.mjs
+node tests/readme-check.mjs
 python tests/oracle.py
 python scripts/test_cli.py
 node tests/consistency.mjs

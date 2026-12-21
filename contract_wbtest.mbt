@@ -342,3 +342,111 @@ test "CSV, Event, EdgeLog, and EdgeMatching error boundaries are covered" {
     }),
   )
 }
+
+///|
+test "remaining numerical boundary guards in CSV, screening, piecewise, coverage, auto, and edge matching" {
+  // csv.mbt: parse_double accepts NaN/Infinity strings; read_timestamp must reject them
+  assert_true(
+    fails_clock_error(() => ignore(read_log("pulse_id,device_time_s\na,NaN\n"))),
+  )
+  assert_true(
+    fails_clock_error(() => {
+      ignore(read_log("pulse_id,device_time_s\na,Infinity\n"))
+    }),
+  )
+
+  // calibration.mbt: screen_pairs rejects when majority of split-pair slopes are non-positive
+  let reversed_ref = Array::makei(8, i => {
+    Event::new(i.to_double(), pulse_id="r\{i}")
+  })
+  let reversed_dev = Array::makei(8, i => {
+    Event::new((10 - i).to_double(), pulse_id="r\{i}")
+  })
+  assert_true(
+    fails_clock_error(() => ignore(calibrate(reversed_ref, reversed_dev))),
+  )
+
+  // calibration.mbt: local_residual falls back to center when neighbor spans are zero
+  let tied_ref = Array::makei(10, i => {
+    let t = if i < 7 { 1.0 } else { i.to_double() }
+    Event::new(t, pulse_id="t\{i}")
+  })
+  let tied_dev = Array::makei(10, i => {
+    Event::new(i.to_double(), pulse_id="t\{i}")
+  })
+  assert_true(fails_clock_error(() => ignore(calibrate(tied_ref, tied_dev))))
+
+  // piecewise.mbt: pulses clustered into only 2 windows fail min-3-populated-windows check
+  let clustered_ref : Array[Event] = []
+  let clustered_dev : Array[Event] = []
+  for i in 0..<24 {
+    let t = if i < 12 { i.to_double() } else { 1000.0 + i.to_double() }
+    clustered_ref.push(Event::new(t, pulse_id="c\{i}"))
+    clustered_dev.push(Event::new(t, pulse_id="c\{i}"))
+  }
+  assert_true(
+    fails_clock_error(() => {
+      ignore(calibrate_piecewise(clustered_ref, clustered_dev))
+    }),
+  )
+
+  // automatic.mbt: first_fifth extrapolation distance rejection
+  let curve_ref : Array[Event] = []
+  let curve_dev : Array[Event] = []
+  for i in 0..<240 {
+    let t = i.to_double()
+    curve_ref.push(
+      Event::new(18.0 + t * 1.00004 + t * t * 0.00000025, pulse_id="a\{i}"),
+    )
+    curve_dev.push(Event::new(t, pulse_id="a\{i}"))
+  }
+  curve_dev.push(Event::new(-500.0, label="early event"))
+  let early_auto = calibrate_auto(curve_ref, curve_dev)
+  guard early_auto.auto_selection is Some(sel) else {
+    fail("expected auto_selection")
+  }
+  assert_eq(sel.selected_model, "linear")
+  assert_true(sel.reason.contains("first"))
+
+  // edge_matching.mbt: span overflow and non-finite rate_ppm
+  let extreme_ref = EdgeTrace::from_pulse_times([-1.0e308, 0.0, 1.0e308])
+  let normal_dev = EdgeTrace::from_pulse_times([0.0, 1.0, 2.0])
+  let end_anchors = [
+    { reference_pulse: 1, device_pulse: 1, },
+    { reference_pulse: 3, device_pulse: 3, },
+  ]
+  assert_true(
+    fails_clock_error(() => {
+      ignore(match_edges(extreme_ref, normal_dev, end_anchors, 5.0))
+    }),
+  )
+  let huge_ref = EdgeTrace::from_pulse_times([0.0, 1.0e300, 2.0e300])
+  let tiny_dev = EdgeTrace::from_pulse_times([0.0, 1.0e-10, 2.0e-10])
+  let huge_match = match_edges(huge_ref, tiny_dev, end_anchors, 5.0)
+  assert_eq(huge_match.report.intervals[0].rate_ppm, None)
+
+  // coverage.mbt: long_gap_threshold_s becomes None when spacing * multiplier overflows
+  let huge_cov_ref = [
+    Event::new(0.0, pulse_id="h1"),
+    Event::new(1.0e150, pulse_id="h2"),
+    Event::new(2.0e150, pulse_id="h3"),
+  ]
+  let huge_cov = calibrate_configured(huge_cov_ref, huge_cov_ref, Linear, {
+    ..CalibrationOptions::default(),
+    long_gap_multiplier: 1.0e200,
+  })
+  assert_eq(huge_cov.coverage.long_gap_threshold_s, None)
+
+  // verification.mbt: walk_outward tail gap after >= 6 accepted pulses triggers boundary_tangent
+  let gap_ref : Array[Event] = []
+  let gap_dev : Array[Event] = []
+  for i in 0..<200 {
+    let t = if i >= 170 { i.to_double() + 30.0 } else { i.to_double() }
+    gap_ref.push(Event::new(10.0 + t * 1.00002, pulse_id="g\{i}"))
+    gap_dev.push(Event::new(t, pulse_id="g\{i}"))
+  }
+  let gap_ver = verify(gap_ref, gap_dev)
+  assert_true(
+    gap_ver.final_fifth.tested_after_anchor_s is Some(dist) && dist > 60.0,
+  )
+}
