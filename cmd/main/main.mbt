@@ -78,7 +78,19 @@ fn load(path : String) -> Array[@clock.Event] raise @clock.ClockError {
 }
 
 ///|
-let version : String = "0.6.1"
+fn with_generator(report : Json) -> Json {
+  match report {
+    Object(fields) => {
+      let out : Map[String, Json] = Map([])
+      out.set("generator", @clock.provenance_json())
+      for k, v in fields.iter2() {
+        out.set(k, v)
+      }
+      Json::object(out)
+    }
+    other => other
+  }
+}
 
 ///|
 let usage : String =
@@ -258,7 +270,7 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
       return
     }
     ["--version"] => {
-      println(version)
+      println(@clock.version())
       return
     }
     _ => ()
@@ -316,7 +328,7 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
     }
     _ => raise @clock.InvalidInput("arguments", usage)
   }
-  println(report.stringify(indent=2))
+  println(with_generator(report).stringify(indent=2))
 }
 
 ///|

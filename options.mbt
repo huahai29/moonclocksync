@@ -1,4 +1,5 @@
 ///|
+#derive(ToJson)
 pub(all) struct CalibrationOptions {
   mad_multiplier : Double
   outlier_floor_ms : Double
@@ -181,3 +182,18 @@ pub fn calibrate_configured(
     Auto => calibrate_auto_with(reference, device, options)
   }
 }
+
+///|
+pub extend CalibrationOptions with ToJson::{to_json}
+
+///|
+pub impl @json.FromJson for CalibrationOptions with fn from_json(value, path) {
+  read_calibration_options(value) catch {
+    InvalidInput(field, reason) =>
+      raise @json.JsonDecodeError((path, "\{field}: \{reason}"))
+    CalibrationError(reason) => raise @json.JsonDecodeError((path, reason))
+  }
+}
+
+///|
+pub extend CalibrationOptions with @json.FromJson::{from_json}

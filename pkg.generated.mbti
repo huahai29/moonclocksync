@@ -18,6 +18,8 @@ pub fn match_edges(EdgeTrace, EdgeTrace, Array[PulseAnchor], Double) -> EdgeMatc
 
 pub fn match_edges_configured(EdgeTrace, EdgeTrace, Array[PulseAnchor], Double, EdgeMatchingOptions) -> EdgeMatch raise ClockError
 
+pub fn provenance_json() -> @json.Json
+
 pub fn read_calibration_options(@json.Json) -> CalibrationOptions raise ClockError
 
 pub fn read_clock_model(@json.Json) -> ClockModel raise ClockError
@@ -35,6 +37,8 @@ pub fn timeline_csv(Array[Event], Array[Event], ClockModel) -> String raise Cloc
 pub fn verify(Array[Event], Array[Event]) -> Verification raise ClockError
 
 pub fn verify_configured(Array[Event], Array[Event], CalibrationOptions) -> Verification raise ClockError
+
+pub fn version() -> String
 
 // Errors
 pub(all) suberror ClockError {
@@ -91,6 +95,7 @@ pub(all) enum CalibrationMode {
   Auto
 }
 
+#derive(@json.ToJson)
 pub(all) struct CalibrationOptions {
   mad_multiplier : Double
   outlier_floor_ms : Double
@@ -102,6 +107,9 @@ pub(all) struct CalibrationOptions {
   local_end_rates : Bool
 }
 pub fn CalibrationOptions::default() -> Self
+pub fn CalibrationOptions::from_json(@json.Json, @json.DecodeContext) -> Self raise @json.JsonDecodeError
+pub fn CalibrationOptions::to_json(Self) -> @json.Json
+pub impl @json.FromJson for CalibrationOptions
 
 #derive(@json.ToJson)
 pub struct ClockModel {

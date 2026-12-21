@@ -1,12 +1,33 @@
 # MoonClockSync
 
+[![CI](https://github.com/huahai29/moonclocksync/actions/workflows/ci.yml/badge.svg)](https://github.com/huahai29/moonclocksync/actions/workflows/ci.yml)
+
 MoonClockSync 用于在测试结束后离线对齐两台设备的日志。以控制器日志为基准，把另一台设备的时间戳映射到同一条时间轴，就能对照查看控制命令和实测响应。
 
 时钟校准、同步脉冲匹配、CSV 处理和误差验证均由 MoonBit 实现。命令行工具使用 JavaScript 编译目标，并通过 Node.js 读写文件。工具可离线运行，无需安装第三方依赖包。
 
+文档导航：[接口契约与阈值](docs/接口契约.md) · [CLI 安全交付](docs/CLI安全交付.md) · [验证记录](docs/验证记录.md) · [更新记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md)
+
+## 语言分工与模块
+
+| 语言 | 在项目中做什么 |
+| --- | --- |
+| MoonBit | 全部时钟校准、异常筛选、分段插值/反演、留出验证、无编号脉冲配对与 CSV 状态机 |
+| JavaScript | 命令行文件读写与独占发布（`cmd/main`），以及工具链、覆盖率与跨平台一致性校验脚本 |
+| Python | 仅用于 CLI 集成测试、独立高精数值对照与可选 IBL 公开数据下载，不参与运行时计算 |
+
+| 模块 | 职责 | 关键文件 |
+| --- | --- | --- |
+| 解析与导出 | CSV 状态机、设备日志读写、时间轴排序导出 | `csv.mbt`、`log.mbt` |
+| 线性与筛选 | 居中 OLS、局部漂移 MAD 筛选、覆盖诊断 | `calibration.mbt`、`coverage.mbt` |
+| 分段与选型 | 等时窗口中位数节点、模型校验/反演、自动选型、四组留出验证 | `piecewise.mbt`、`model.mbt`、`automatic.mbt`、`verification.mbt` |
+| 无编号配对 | 脉冲沿日志解析、区间滑窗配对、迭代细化与有界外推 | `edge_log.mbt`、`edge_matching.mbt` |
+| 配置与版本 | 校准选项解析/校验、单一版本与源码指纹 | `options.mbt`、`version.mbt` |
+| 宿主与示例 | Node.js CLI 入口、纯 MoonBit 库示例 | `cmd/main/`、`examples/library/` |
+
 ## 快速开始
 
-安装 [MoonBit SDK](https://www.moonbitlang.com/download/) 和 Node.js 22.3 或更高版本。仓库中的示例用模拟数据展示控制器命令和电流传感器响应。
+安装 [MoonBit SDK](https://www.moonbitlang.com/download/)（`moonc >= 0.10.16`，CI 固定版本见 `.moonbit-version`）和 Node.js 22.3 或更高版本。仓库中的示例用模拟数据展示控制器命令和电流传感器响应。
 
 ```sh
 moon run --target js cmd/main -- align examples/reference.csv examples/device.csv timeline.csv
@@ -14,7 +35,7 @@ moon run --target js cmd/main -- verify examples/reference.csv examples/device.c
 moon test --target js
 ```
 
-`align` 将时间轴写入新文件，默认要求输出位置所在的本地文件系统支持硬链接。命令会在标准输出中打印 JSON 报告，其中包括校准模型、估算的时钟漂移（ppm）、脉冲计数、剔除的脉冲 ID、异常值阈值和有效校准区间。已有输出文件会受到保护。输入无效或校准失败时，命令以状态码 2 退出，并向标准错误输出报告原因。
+`align` 将时间轴写入新文件，默认要求输出位置所在的本地文件系统支持硬链接。命令会在标准输出中打印 JSON 报告，其中包括 `generator` 溯源信息（版本与源码摘要）、校准模型、估算的时钟漂移（ppm）、脉冲计数、剔除的脉冲 ID、异常值阈值和有效校准区间。已有输出文件会受到保护（保证边界见[CLI 安全交付](docs/CLI安全交付.md)）。输入无效或校准失败时，命令以状态码 2 退出，并向标准错误输出报告原因。
 
 ### 分段校准
 
@@ -48,7 +69,17 @@ moon run --target js cmd/main -- align reference.csv device.csv timeline.csv --a
 
 `verify` 报告绝对误差的中位数、按最近秩法计算的 P95 和最大值，单位为毫秒。工具分别执行四组留出测试：每 5 个脉冲留出 1 个、留出中间 20%、留出开头 20% 和留出末尾 20%。开头和末尾两组用于验证两个方向的外推表现。
 
-在每组测试中，线性模型和分段模型使用同一组经过异常筛选的训练锚点，所有留出的脉冲都计入误差。报告也提供固定时差校正和未经异常筛选的普通线性拟合结果，作为基线。某个基线失败时，该分数省略，并以对应的 `*_unavailable` 字段说明原因，其他分数和留出组继续报告。MoonBit 库中，这两个基线分数在 0.5.0 起为可选值。筛选后拟合失败由 `screened_unavailable` 说明，可用窗口太少等分段计算失败由 `piecewise_unavailable` 说明。用于估计已测试外推距离的脉冲还必须在训练拟合的异常阈值内。
+在每组测试中，线性模型和分段模型使用同一组经过异常筛选的训练锚点，所有留出的脉冲都计入误差。报告也提供固定时差校正和未经异常筛选的普通线性拟合结果，作为基线。某个基线失败时，该分数省略，并以对应的 `*_unavailable` 字段说明原因，其他分数和留出组继续报告。MoonBit 库中，这两个基线分数在 0.5.0 起为可选值。筛选后拟合失败由 `screened_unavailable` 说明，可用窗口太少等分段计算失败由 `piecewise_unavailable` 说明。用于估计已测试外推距离的脉冲还需通过联合筛选和跨缺口连续性检查，详细阈值见[接口契约](docs/接口契约.md#4-影响自动选型与配对的内部阈值)。
+
+## 在 MoonBit 中使用
+
+核心库不依赖 Node.js，可在 `js`、`wasm-gc`、`wasm` 和 `native` 后端独立使用。运行纯库示例：
+
+```sh
+moon run examples/library --target wasm-gc
+```
+
+完整调用代码见 [examples/library/main.mbt](examples/library/main.mbt)。核心库提供 `Event::new`、`read_log`、`read_device_log`、`calibrate*`、`verify*`、`timeline_csv`、`EdgeTrace::from_pulse_times`、`match_edges*`、`ClockModel::apply`、`ClockModel::invert`、`version` 与 `provenance_json`，`ClockModel` 与 `CalibrationOptions` 均支持 `@json.FromJson` 和 `ToJson`。
 
 ## 自定义校准参数与模型复用
 
@@ -73,20 +104,29 @@ moon run --target js cmd/main -- apply alignment.json another-device.csv convert
 moon run --target js cmd/main -- --version
 ```
 
-`apply` 可读取独立模型 JSON 或 `align`、`align-edges` 生成的完整报告。输入设备文件使用同一设备时钟和标准 CSV 格式；如果只转换普通事件，也可以只提供 `device_time_s` 和 `event` 列而省略 `pulse_id`。输出只包含转换后的设备记录，不重新拟合。MoonBit 库提供 `Event::new`、`read_device_log`、`EdgeTrace::from_pulse_times` 和 `ClockModel::invert`，也支持通过 `FromJson` 读取经校验的模型。
+`apply` 可读取独立模型 JSON 或 `align`、`align-edges` 生成的完整报告（最大 64 MiB）。输入设备文件使用同一设备时钟和标准 CSV 格式；如果只转换普通事件，也可以只提供 `device_time_s` 和 `event` 列而省略 `pulse_id`。输出只包含转换后的设备记录，不重新拟合。
 
 在不支持硬链接的文件系统上，可以显式加 `--portable-output`。硬链接不可用时，工具会以独占方式复制，已有文件仍受保护。复制过程可能被其他程序看到。
 
 ## 开发验证
 
 ```sh
-moon check --target js
+node scripts/check-toolchain.mjs
+node scripts/version.mjs
+moon fmt --check
+moon check --deny-warn --target all
 moon test --target js
 moon test --target wasm-gc -p huahai29/moonclocksync
+moon test --target wasm -p huahai29/moonclocksync
+moon test --target native -p huahai29/moonclocksync
+moon run examples/library --target wasm-gc
+node scripts/coverage.mjs
+python tests/oracle.py
 python scripts/test_cli.py
+node tests/consistency.mjs
 ```
 
-推送和拉取请求会在 GitHub Actions 的 Linux 和 Windows 环境运行上述检查。CLI 使用 Node.js，核心库可单独用 Native 或 Wasm GC 目标检查。
+推送和拉取请求会在 GitHub Actions 的 Linux 和 Windows 环境运行上述全部检查，并在独立的 `consistency` 任务中核对双平台规范化摘要一致。详见[验证记录](docs/验证记录.md)。
 
 ## CSV 输入格式
 
@@ -96,7 +136,7 @@ python scripts/test_cli.py
 | `device_time_s` | 设备本地时钟的时间值，单位为秒，必须为有限数值。 |
 | `event` | 可选的事件标签。普通事件的 `pulse_id` 留空，且需要填写事件标签。 |
 
-表头字段可以按任意顺序排列，工具会忽略其他字段。支持带引号的字段、UTF-8 BOM、CRLF 和 LF。每份输入最多支持 100,000 行、8 MiB。只在一台设备中出现的脉冲也会保留在时间轴中，模型拟合使用两台设备共有的脉冲。输出按校准后的时间排序，并保留每条记录的原始时间戳和来源。
+表头字段可以按任意顺序排列，工具会忽略其他字段。支持带引号的字段、UTF-8 BOM、CRLF 和 LF。每份输入最多支持 100,000 行、256 列；CLI 读取上限为 8 MiB 字节（`apply` 报告为 64 MiB），核心库字符串解析上限为 8,388,608 个 UTF-16 code units。只在一台设备中出现的脉冲也会保留在时间轴中，模型拟合使用两台设备共有的脉冲。输出按校准后的时间排序，并保留每条记录的原始时间戳和来源。
 
 `align` 至少需要 3 个时间戳互异的共有脉冲。匹配到至少 6 个脉冲时，工具以分离点对的斜率中位数估算初始速率，并用两台设备各自的时间戳中位数居中。筛选时，优先用邻近脉冲估算局部漂移，再对相对于局部趋势的偏差使用中位数绝对偏差（MAD）阈值。可用的局部估算不足时使用整体残差中位数。阈值最低为 1 ms，筛选后使用有效脉冲重新拟合。匹配到 3 至 5 个脉冲时，直接进行线性拟合。`verify` 至少需要 8 个共有脉冲。
 
@@ -137,7 +177,7 @@ moon run --target js cmd/main -- align-edges examples/edge-reference.csv example
 
 `align-edges` 至少需要三对脉冲，成功后同时输出 `matching` 和 `calibration` 两部分 JSON。可以在输出路径后加 `--piecewise` 或 `--auto`。如果当前配对太少，`match-edges` 仍会输出配对诊断。
 
-配对报告的 `intervals` 列出每组相邻可信锚点的时间跨度和估算 ppm。可用 `--max-rate-ppm` 输入独立测得的最大绝对速率误差，检查锚点并收窄搜索范围。已知速率界限时，可加 `--refine`，迭代细化区间（最多 16 轮，使用通过物理范围校验、双方唯一且残差较小的配对作为新锚点）。每轮只有在保留上一轮全部配对且不减少总配对数时才会采用。
+配对报告的 `intervals` 列出每组相邻可信锚点的时间跨度和估算 ppm。可用 `--max-rate-ppm` 输入独立测得的最大绝对速率误差，检查锚点并收窄搜索范围。已知速率界限时，可加 `--refine`，迭代细化区间（最多 16 轮，使用通过物理范围校验、双方唯一且残差不超过 0.25 倍容差的配对作为新锚点）。每轮只有在保留上一轮全部配对且不减少总配对数时才会采用。
 
 `--extrapolate-s` 接受最多尝试向锚点外匹配多少秒，要求同时提供 `--max-rate-ppm`。实际搜索距离还受相邻可信锚点区间跨度限制，报告单独列出 `extrapolated_pairs`。速率界限需要来自设备规格或独立测量。周期脉冲仍需靠可信锚点消除整周期错位。
 

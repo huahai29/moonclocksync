@@ -1,0 +1,22 @@
+# 更新记录
+
+## Unreleased
+
+### 工程与验证
+- 固定 CI 工具链版本（`.moonbit-version`）并加入 `scripts/check-toolchain.mjs` 校验。
+- 新增单一版本与源码指纹生成脚本 `scripts/version.mjs` 与 `version.mbt`（公开 `version()` 与 `provenance_json()`）；CLI 报告 JSON 附带 `generator` 字段，消除 `cmd/main` 硬编码版本号。
+- 修复 `edge_log.mbt` 中已弃用的 `@string.parse_int(..., base=10)` 参数为 `radix=10`，全项目零警告通过 `moon check --deny-warn --target all`。
+- 新增纯 MoonBit 库示例 `examples/library`，在 CI 中通过 `wasm-gc` 后端运行验证。
+- 新增四后端测试（`js`、`wasm-gc`、`wasm`、`native`）、核心库行覆盖率门禁（`scripts/coverage.mjs` + `tests/coverage-budget.json`）、独立高精 Python 数值对照（`tests/oracle.py`）和 Windows/Linux 跨平台一致性清单比对（`tests/consistency.mjs` + `tests/consistency.check.mjs`）。
+- 新增 `.gitattributes`、`.moonignore`、`CONTRIBUTING.md` 以及 `docs/` 契约、安全交付与验证文档。
+
+### 核心库契约与安全加固
+- `pair_logs` 与 `timeline_csv` 显式校验 `Event.time_s.is_finite()`，避免直接构造公开结构体时向排序或导出传入 `NaN`/`Infinity`。
+- 提取 `validate_model` 并在 `ClockModel::invert` 与 `timeline_csv` 中强制校验，同时校验 `ClockModel::invert` 的入参有限性。
+- `read_clock_model` 严格拒绝模型对象及 `correction_knots` 元素中的未知字段（仍兼容外层完整对齐报告），防止模型 JSON 拼写错误被静默忽略。
+- 为 `CalibrationOptions` 补充 `ToJson` 与 `@json.FromJson` 实现，与 `ClockModel` 保持对称。
+
+## 0.6.1
+
+- 修正缺口频率切线估算、带引号的空 CSV 行处理、超大 `align-edges` 报告的 `apply` 复用（64 MiB 上限）与外推保护带溢出边界。
+- 强化边界脉冲筛选、无编号脉冲配对与 Linux/Windows CI 测试。

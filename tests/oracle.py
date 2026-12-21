@@ -1,0 +1,290 @@
+"""Independent pure-Python numerical oracle for MoonClockSync.
+
+Verifies OLS affine calibration, epoch-scale numerical stability, local MAD
+outlier screening, piecewise knot interpolation & local endpoint rates,
+four-fold holdout error summaries (including exact nearest-rank P95), and
+edge matching against the compiled MoonBit CLI without third-party packages.
+"""
+
+from __future__ import annotations
+
+import csv
+from fractions import Fraction
+import json
+import math
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run_cli(*args: object) -> str:
+    result = subprocess.run(
+        ["moon", "run", "--target", "js", "cmd/main", "--", *map(str, args)],
+        cwd=ROOT,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=90,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise AssertionError(f"CLI failed ({result.returncode}): {result.stderr}")
+    return result.stdout
+
+
+def assert_close(actual: float, expected: float, tol: float, label: str) -> None:
+    diff = abs(actual - expected)
+    if diff > tol:
+        raise AssertionError(f"{label}: actual={actual!r} expected={expected!r} diff={diff:.3e} > {tol:.3e}")
+
+
+def median_exact(values: list[Fraction]) -> Fraction:
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2 == 0:
+        return (ordered[mid - 1] + ordered[mid]) / 2
+    return ordered[mid]
+
+
+def exact_ols(pairs: list[tuple[str, Fraction, Fraction]]) -> tuple[Fraction, Fraction, Fraction]:
+    """Exact rational OLS fit returning (device_origin, reference_origin, rate)."""
+    n = len(pairs)
+    assert n >= 3
+    x_mean = sum(d for _, d, _ in pairs) / n
+    y_mean = sum(r for _, _, r in pairs) / n
+    xx = sum((d - x_mean) ** 2 for _, d, _ in pairs)
+    xy = sum((d - x_mean) * (r - y_mean) for _, d, r in pairs)
+    rate = xy / xx
+    return x_mean, y_mean, rate
+
+
+def exact_summary(errors_ms: list[Fraction]) -> tuple[float, float, float]:
+    ordered = sorted(errors_ms)
+    n = len(ordered)
+    med = float(median_exact(ordered))
+    p95 = float(ordered[n - n // 20 - 1])
+    mx = float(ordered[-1])
+    return med, p95, mx
+
+
+def write_csv(path: Path, header: list[str], rows: list[tuple[object, ...]]) -> Path:
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(header)
+        writer.writerows(rows)
+    return path
+
+
+def verify_examples_and_epoch(work: Path) -> None:
+    # 1. Shipped examples/reference.csv and examples/device.csv
+    ref_rows = list(csv.DictReader((ROOT / "examples" / "reference.csv").open(encoding="utf-8")))
+    dev_rows = list(csv.DictReader((ROOT / "examples" / "device.csv").open(encoding="utf-8")))
+    ref_map = {r["pulse_id"]: Fraction(r["device_time_s"]) for r in ref_rows if r["pulse_id"]}
+    pairs = sorted(
+        [(r["pulse_id"], Fraction(r["device_time_s"]), ref_map[r["pulse_id"]]) for r in dev_rows if r["pulse_id"] in ref_map],
+        key=lambda item: item[2],
+    )
+    x0, y0, rate = exact_ols(pairs)
+    out_csv = work / "examples-timeline.csv"
+    report = json.loads(run_cli("align", ROOT / "examples" / "reference.csv", ROOT / "examples" / "device.csv", out_csv))
+    assert_close(report["model"]["rate"], float(rate), 1e-13, "examples rate")
+    assert_close(report["drift_ppm"], float((rate - 1) * 1_000_000), 1e-7, "examples drift_ppm")
+    assert report["rejected_ids"] == []
+    with out_csv.open(encoding="utf-8", newline="") as handle:
+        exported = list(csv.DictReader(handle))
+    event_row = next(r for r in exported if r["event"] == "current rose, phase A")
+    expected_event_t = float(y0 + (Fraction("31.07") - x0) * rate)
+    assert_close(float(event_row["aligned_time_s"]), expected_event_t, 1e-12, "examples aligned event")
+
+    # 2. Epoch-scale timestamps (1.7e9 s) testing catastrophic cancellation resistance
+    ref_epoch = []
+    dev_epoch = []
+    epoch_pairs = []
+    base = Fraction(1_700_000_000)
+    true_rate = Fraction("1.0000375")
+    for i in range(40):
+        d = base + Fraction(i * 10)
+        r = base + Fraction("2.5") + Fraction(i * 10) * true_rate
+        pid = f"p{i}"
+        ref_epoch.append((pid, f"{float(r):.9f}", ""))
+        dev_epoch.append((pid, f"{float(d):.9f}", ""))
+        epoch_pairs.append((pid, Fraction(f"{float(d):.9f}"), Fraction(f"{float(r):.9f}")))
+    ref_path = write_csv(work / "epoch-ref.csv", ["pulse_id", "device_time_s", "event"], ref_epoch)
+    dev_path = write_csv(work / "epoch-dev.csv", ["pulse_id", "device_time_s", "event"], dev_epoch)
+    ex_x0, ex_y0, ex_rate = exact_ols(epoch_pairs)
+    epoch_out = work / "epoch-timeline.csv"
+    epoch_report = json.loads(run_cli("align", ref_path, dev_path, epoch_out))
+    assert_close(epoch_report["model"]["rate"], float(ex_rate), 1e-12, "epoch rate")
+    assert_close(epoch_report["drift_ppm"], float((ex_rate - 1) * 1_000_000), 1e-6, "epoch drift_ppm")
+    assert_close(
+        epoch_report["model"]["reference_origin_s"]
+        + (float(epoch_pairs[20][1]) - epoch_report["model"]["device_origin_s"]) * epoch_report["model"]["rate"],
+        float(ex_y0 + (epoch_pairs[20][1] - ex_x0) * ex_rate),
+        1e-9,
+        "epoch midpoint mapping",
+    )
+
+
+def verify_outlier_screening(work: Path) -> None:
+    ref_rows = []
+    dev_rows = []
+    clean_pairs = []
+    for i in range(60):
+        d = Fraction(i * 5)
+        r = Fraction("120.5") + d * Fraction("1.000075")
+        if i == 17:
+            d_obs = d + Fraction("0.015")
+        elif i == 43:
+            d_obs = d - Fraction("0.022")
+        else:
+            d_obs = d
+            clean_pairs.append((f"p{i}", d_obs, r))
+        ref_rows.append((f"p{i}", str(float(r)), ""))
+        dev_rows.append((f"p{i}", str(float(d_obs)), ""))
+    ref_path = write_csv(work / "screen-ref.csv", ["pulse_id", "device_time_s", "event"], ref_rows)
+    dev_path = write_csv(work / "screen-dev.csv", ["pulse_id", "device_time_s", "event"], dev_rows)
+    out_csv = work / "screen-timeline.csv"
+    report = json.loads(run_cli("align", ref_path, dev_path, out_csv))
+    assert report["rejected_ids"] == ["p17", "p43"], report["rejected_ids"]
+    assert_close(report["outlier_cutoff_ms"], 1.0, 1e-12, "screening floor cutoff_ms")
+    _, _, clean_rate = exact_ols(clean_pairs)
+    assert_close(report["model"]["rate"], float(clean_rate), 1e-13, "screened OLS rate")
+    assert_close(report["drift_ppm"], 75.0, 1e-9, "screened drift_ppm")
+
+
+def verify_piecewise_and_holdouts(work: Path) -> None:
+    # Curved drift clock: ref = 18 + 1.00004*t + 2.5e-7*t^2 over 240 pulses
+    ref_rows = []
+    dev_rows = []
+    pairs: list[tuple[str, Fraction, Fraction]] = []
+    for i in range(240):
+        t = Fraction(i)
+        r = Fraction(18) + t * Fraction("1.00004") + t * t * Fraction("0.00000025")
+        ref_rows.append((str(i), f"{float(r):.12f}", ""))
+        dev_rows.append((str(i), str(i), ""))
+        pairs.append((str(i), t, Fraction(f"{float(r):.12f}")))
+    ref_path = write_csv(work / "curve-ref.csv", ["pulse_id", "device_time_s", "event"], ref_rows)
+    dev_path = write_csv(work / "curve-dev.csv", ["pulse_id", "device_time_s", "event"], dev_rows)
+    cfg_path = work / "curve-cfg.json"
+    cfg_path.write_text(json.dumps({"window_count": 6, "local_end_rates": True}), encoding="utf-8")
+
+    # Independent piecewise knot calculation
+    x0, y0, base_rate = exact_ols(pairs)
+    first_t = pairs[0][1]
+    span = pairs[-1][1] - first_t
+    windows: list[tuple[list[Fraction], list[Fraction]]] = [([], []) for _ in range(6)]
+    for _, d, r in pairs:
+        idx = min(5, int(float((d - first_t) / span) * 6.0))
+        res = r - (y0 + (d - x0) * base_rate)
+        windows[idx][0].append(d)
+        windows[idx][1].append(res)
+    expected_knots = [(median_exact(ds), median_exact(cs)) for ds, cs in windows]
+
+    out_csv = work / "curve-timeline.csv"
+    pw_report = json.loads(run_cli("align", "--config", cfg_path, ref_path, dev_path, out_csv, "--piecewise"))
+    got_knots = pw_report["model"]["correction_knots"]
+    assert len(got_knots) == len(expected_knots) == 6
+    for idx, (got, (exp_d, exp_c)) in enumerate(zip(got_knots, expected_knots, strict=True)):
+        assert_close(got["device_time_s"], float(exp_d), 1e-12, f"knot[{idx}].device_time_s")
+        assert_close(got["correction_s"], float(exp_c), 1e-11, f"knot[{idx}].correction_s")
+
+    # Verify local endpoint rates & apply on exterior + interior events
+    def knot_img(k: tuple[Fraction, Fraction]) -> Fraction:
+        return y0 + (k[0] - x0) * base_rate + k[1]
+
+    start_rate = (knot_img(expected_knots[1]) - knot_img(expected_knots[0])) / (expected_knots[1][0] - expected_knots[0][0])
+    end_rate = (knot_img(expected_knots[-1]) - knot_img(expected_knots[-2])) / (expected_knots[-1][0] - expected_knots[-2][0])
+    assert_close(pw_report["model"]["start_rate"], float(start_rate), 1e-12, "start_rate")
+    assert_close(pw_report["model"]["end_rate"], float(end_rate), 1e-12, "end_rate")
+
+    report_json = work / "pw-report.json"
+    report_json.write_text(json.dumps(pw_report), encoding="utf-8")
+    probe_events = write_csv(
+        work / "probe-events.csv",
+        ["device_time_s", "event"],
+        [(-20.0, "before"), (120.5, "middle"), (270.0, "after")],
+    )
+    applied_csv = work / "probe-applied.csv"
+    run_cli("apply", report_json, probe_events, applied_csv)
+    with applied_csv.open(encoding="utf-8", newline="") as handle:
+        applied_rows = {r["event"]: float(r["aligned_time_s"]) for r in csv.DictReader(handle)}
+
+    exp_before = float(knot_img(expected_knots[0]) + (Fraction(-20) - expected_knots[0][0]) * start_rate)
+    exp_after = float(knot_img(expected_knots[-1]) + (Fraction(270) - expected_knots[-1][0]) * end_rate)
+    # 120.5 lies between knot 2 and knot 3
+    k_lo, k_hi = expected_knots[2], expected_knots[3]
+    assert k_lo[0] <= Fraction("120.5") <= k_hi[0]
+    frac = (Fraction("120.5") - k_lo[0]) / (k_hi[0] - k_lo[0])
+    exp_mid = float(y0 + (Fraction("120.5") - x0) * base_rate + (1 - frac) * k_lo[1] + frac * k_hi[1])
+    assert_close(applied_rows["before"], exp_before, 1e-10, "apply local start_rate")
+    assert_close(applied_rows["middle"], exp_mid, 1e-10, "apply piecewise interior")
+    assert_close(applied_rows["after"], exp_after, 1e-10, "apply local end_rate")
+
+    # Independent four-fold holdout verification
+    ver = json.loads(run_cli("verify", ref_path, dev_path))
+    n = len(pairs)
+    splits = {
+        "interleaved": (
+            [p for i, p in enumerate(pairs) if i % 5 != 2],
+            [p for i, p in enumerate(pairs) if i % 5 == 2],
+        ),
+        "first_fifth": (pairs[n // 5 :], pairs[: n // 5]),
+        "middle_fifth": (
+            pairs[: (n * 2) // 5] + pairs[(n * 3) // 5 :],
+            pairs[(n * 2) // 5 : (n * 3) // 5],
+        ),
+        "final_fifth": (pairs[: (n * 4) // 5], pairs[(n * 4) // 5 :]),
+    }
+    for name, (train, test) in splits.items():
+        fold = ver[name]
+        assert fold["training_count"] == len(train)
+        assert fold["test_count"] == len(test)
+        # Offset-only baseline
+        offset = median_exact([r - d for _, d, r in train])
+        off_med, off_p95, off_max = exact_summary([abs(d - r + offset) * 1000 for _, d, r in test])
+        assert_close(fold["offset_only"]["median_ms"], off_med, 1e-9, f"{name}.offset_only.median_ms")
+        assert_close(fold["offset_only"]["p95_ms"], off_p95, 1e-9, f"{name}.offset_only.p95_ms")
+        assert_close(fold["offset_only"]["max_ms"], off_max, 1e-9, f"{name}.offset_only.max_ms")
+        # OLS offset+drift baseline
+        tx0, ty0, trate = exact_ols(train)
+        lin_med, lin_p95, lin_max = exact_summary([abs((ty0 + (d - tx0) * trate) - r) * 1000 for _, d, r in test])
+        assert_close(fold["offset_and_drift"]["median_ms"], lin_med, 1e-9, f"{name}.offset_and_drift.median_ms")
+        assert_close(fold["offset_and_drift"]["p95_ms"], lin_p95, 1e-9, f"{name}.offset_and_drift.p95_ms")
+        assert_close(fold["offset_and_drift"]["max_ms"], lin_max, 1e-9, f"{name}.offset_and_drift.max_ms")
+
+
+def verify_edge_matching(work: Path) -> None:
+    report = json.loads(
+        run_cli(
+            "match-edges",
+            ROOT / "examples" / "edge-reference.csv",
+            ROOT / "examples" / "edge-device.csv",
+            ROOT / "examples" / "edge-anchors.csv",
+            "5",
+        )
+    )
+    assert report["trusted_pairs"] == 2
+    assert report["inferred_pairs"] == 2
+    assert report["reference"]["no_candidate"] == 1
+    assert report["device"]["no_candidate"] == 1
+    assert report["reference"]["ambiguous"] == 0
+    assert report["device"]["ambiguous"] == 0
+    assert_close(report["intervals"][0]["reference_span_s"], 4.0, 1e-12, "edge reference_span_s")
+    assert_close(report["intervals"][0]["device_span_s"], 4.0, 1e-12, "edge device_span_s")
+    assert_close(report["intervals"][0]["rate_ppm"], 0.0, 1e-12, "edge rate_ppm")
+
+
+def main() -> None:
+    with tempfile.TemporaryDirectory(prefix="moonclocksync-oracle-") as temp_dir:
+        work = Path(temp_dir)
+        verify_examples_and_epoch(work)
+        verify_outlier_screening(work)
+        verify_piecewise_and_holdouts(work)
+        verify_edge_matching(work)
+    print("Oracle checks passed: examples, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edge matching.")
+
+
+if __name__ == "__main__":
+    main()

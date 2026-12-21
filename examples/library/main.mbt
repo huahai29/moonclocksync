@@ -1,0 +1,45 @@
+///|
+fn main {
+  let reference_csv =
+    #|pulse_id,device_time_s,event
+    #|p1,12,
+    #|p2,22.0005,
+    #|p3,32.001,
+    #|p4,42.0015,
+    #|p5,52.002,
+    #|p6,62.0025,
+    #|p7,72.003,
+    #|p8,82.0035,
+    #|p9,92.004,
+    #|p10,102.0045,
+    #|,43.0,command issued
+  let device_csv =
+    #|pulse_id,device_time_s,event
+    #|p1,0,
+    #|p2,10,
+    #|p3,20,
+    #|p4,30,
+    #|p5,40,
+    #|p6,50,
+    #|p7,60,
+    #|p8,70,
+    #|p9,80,
+    #|p10,90,
+    #|,31.07,"current rose, phase A"
+  try {
+    let reference = @clock.read_log(reference_csv, source="reference.csv")
+    let device = @clock.read_log(device_csv, source="device.csv")
+    let calibration = @clock.calibrate_auto(reference, device)
+    let aligned = calibration.model.apply(31.07)
+    let round_trip = calibration.model.invert(aligned)
+    let timeline = @clock.timeline_csv(reference, device, calibration.model)
+    println("MoonClockSync \{@clock.version()}")
+    println("drift_ppm=\{calibration.drift_ppm}")
+    println("aligned_s=\{aligned}")
+    println("round_trip_s=\{round_trip}")
+    println("timeline_chars=\{timeline.length()}")
+  } catch {
+    @clock.InvalidInput(source, message) => println("\{source}: \{message}")
+    @clock.CalibrationError(message) => println(message)
+  }
+}

@@ -1,0 +1,38 @@
+# 贡献指南
+
+感谢关注 MoonClockSync。提交变更前，请先在本地运行完整检查。
+
+## 环境要求
+
+- MoonBit SDK（`moonc >= 0.10.16`，CI 固定版本见 `.moonbit-version`）
+- Node.js 22+
+- Python 3.10+（仅用于 CLI 测试、独立数值对照和可选 IBL 数据下载，无第三方依赖）
+
+## 提交前检查
+
+修改核心库或 CLI 代码后，请按顺序执行：
+
+```sh
+node scripts/check-toolchain.mjs
+node scripts/version.mjs --write
+moon fmt
+moon info
+moon check --deny-warn --target all
+moon test --target js
+moon test --target wasm-gc -p huahai29/moonclocksync
+moon test --target wasm -p huahai29/moonclocksync
+moon test --target native -p huahai29/moonclocksync
+moon run examples/library --target wasm-gc
+node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs
+node scripts/coverage.mjs
+python tests/oracle.py
+python scripts/test_cli.py
+node tests/consistency.mjs
+node tests/consistency.check.mjs artifacts/consistency
+```
+
+## 规范说明
+
+- 不要手工编辑 `version.mbt` 或 `*.mbti`；请使用 `node scripts/version.mjs --write` 和 `moon info` 生成。
+- 涉及算法行为、边界阈值或 JSON 字段变更时，请同步更新 `docs/接口契约.md`、`tests/oracle.py` 和对应单元测试。
+- 核心库代码不得引入平台相关或第三方运行时依赖，确保在 `js`、`wasm-gc`、`wasm`、`native` 四个后端均可独立测试。

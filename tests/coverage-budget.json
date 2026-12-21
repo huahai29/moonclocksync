@@ -1,0 +1,18 @@
+{
+  "scope": "All instrumented executable lines in root production MoonBit files; clean JS MoonBit unit tests only. Not branch coverage, host coverage or integration coverage.",
+  "max_uncovered": 39,
+  "files": {
+    "automatic.mbt": 5,
+    "calibration.mbt": 6,
+    "coverage.mbt": 3,
+    "csv.mbt": 3,
+    "edge_log.mbt": 0,
+    "edge_matching.mbt": 4,
+    "log.mbt": 0,
+    "model.mbt": 0,
+    "options.mbt": 1,
+    "piecewise.mbt": 3,
+    "verification.mbt": 14,
+    "version.mbt": 0
+  }
+}

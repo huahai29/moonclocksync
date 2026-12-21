@@ -1,0 +1,12 @@
+* text=auto
+*.mbt text eol=lf
+*.mjs text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.mbti text eol=lf
+*.csv text eol=lf
+.moonbit-version text eol=lf
+moon.pkg text eol=lf
+moon.mod text eol=lf

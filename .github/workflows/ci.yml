@@ -3,12 +3,13 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  verify:
     strategy:
       fail-fast: false
       matrix:
@@ -22,24 +23,69 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install MoonBit on Linux
-        if: runner.os == 'Linux'
+      - name: Install pinned MoonBit toolchain
         shell: bash
         run: |
-          set -o pipefail
-          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
-          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
-      - name: Install MoonBit on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
+          VERSION="$(cat .moonbit-version)"
+          echo "installing moonc $VERSION"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            MOONBIT_INSTALL_VERSION="$VERSION" pwsh -NoProfile -Command "irm https://cli.moonbitlang.com/install/powershell.ps1 | iex"
+            echo "$USERPROFILE/.moon/bin" >> "$GITHUB_PATH"
+          else
+            curl -fsSL https://cli.moonbitlang.com/install/unix.sh -o /tmp/install-moonbit.sh
+            bash /tmp/install-moonbit.sh "$VERSION"
+            echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Toolchain, provenance, format, strict check, and API gate
+        shell: bash
         run: |
-          $installer = Invoke-RestMethod 'https://cli.moonbitlang.com/install/powershell.ps1'
-          Invoke-Expression $installer
-          Join-Path $env:USERPROFILE '.moon\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: Check and test
-        run: |
+          node scripts/check-toolchain.mjs --exact
+          node scripts/version.mjs
           moon version --all
-          moon check --target js
+          moon fmt --check
+          moon check --deny-warn --target all
+          moon info
+          git diff --exit-code -- '*.mbti'
+      - name: Multi-backend tests and pure MoonBit example
+        shell: bash
+        run: |
           moon test --target js
           moon test --target wasm-gc -p huahai29/moonclocksync
+          moon test --target wasm -p huahai29/moonclocksync
+          moon test --target native -p huahai29/moonclocksync
+          moon run examples/library --target wasm-gc
+      - name: Coverage budget, oracle, CLI, and consistency manifest
+        shell: bash
+        run: |
+          node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs
+          node scripts/coverage.mjs
+          python tests/oracle.py
           python scripts/test_cli.py
+          node tests/consistency.mjs
+      - name: Upload validation artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: moonclocksync-validation-${{ matrix.os }}
+          path: artifacts/
+
+  consistency:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Download platform manifests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: moonclocksync-validation-*
+          path: downloaded
+      - name: Compare Windows and Linux manifests
+        shell: bash
+        run: |
+          mkdir -p artifacts/consistency
+          find downloaded -name 'manifest-*.json' -print -exec cp {} artifacts/consistency/ \;
+          ls -l artifacts/consistency
+          node tests/consistency.check.mjs artifacts/consistency --require-platforms=win32,linux

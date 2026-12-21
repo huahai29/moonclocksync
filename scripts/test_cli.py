@@ -43,7 +43,15 @@ class CliTest(unittest.TestCase):
     def test_version_and_invalid_options(self):
         version = self.run_cli("--version").stdout.strip()
         module = (ROOT / "moon.mod").read_text(encoding="utf-8")
-        self.assertEqual(version, re.search(r'version\s*=\s*"([^"]+)"', module)[1])
+        expected_version = re.search(r'version\s*=\s*"([^"]+)"', module)[1]
+        self.assertEqual(version, expected_version)
+        version_mbt = (ROOT / "version.mbt").read_text(encoding="utf-8")
+        expected_digest = re.search(r'"source_digest":\s*"(sha256:[a-f0-9]{64})"', version_mbt)[1]
+        verified = self.json_cli("verify", REFERENCE, DEVICE)
+        self.assertEqual(
+            verified["generator"],
+            {"name": "MoonClockSync", "version": expected_version, "source_digest": expected_digest},
+        )
         self.run_cli("align", "--auto", REFERENCE, "--piecewise", DEVICE, self.work / "unused.csv", status=2)
         self.run_cli("verify", REFERENCE, "--config", status=2)
         self.assertFalse((self.work / "unused.csv").exists())

@@ -78,7 +78,7 @@ fn read_pulse_number(
   field : String,
   source : String,
 ) -> Int32 raise ClockError {
-  let number = @string.parse_int(value.trim(), base=10) catch {
+  let number = @string.parse_int(value.trim(), radix=10) catch {
     _ => raise InvalidInput(source, "\{field} must be a positive integer")
   }
   guard number > 0 else {

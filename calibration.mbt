@@ -71,6 +71,9 @@ fn pair_logs(
 ) -> MatchedPulses raise ClockError {
   let by_id : Map[String, Double] = Map([])
   for event in reference {
+    guard event.time_s.is_finite() else {
+      raise InvalidInput("reference", "device_time_s must be finite")
+    }
     if !event.pulse_id.is_empty() {
       guard !by_id.contains(event.pulse_id) else {
         raise InvalidInput("reference", "Duplicate pulse_id: \{event.pulse_id}")
@@ -82,6 +85,9 @@ fn pair_logs(
   let mut device_only = 0
   let device_ids : Map[String, Bool] = Map([])
   for event in device {
+    guard event.time_s.is_finite() else {
+      raise InvalidInput("device", "device_time_s must be finite")
+    }
     if event.pulse_id.is_empty() {
       continue
     }

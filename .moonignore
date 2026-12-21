@@ -1,0 +1,13 @@
+# .moonignore defines the complete publish exclusion policy.
+/_build/
+/.git/
+/.github/
+/.mooncakes/
+/.moon/
+/artifacts/
+/test-results/
+# Publish the library, core tests, pure MoonBit example, and documentation.
+# CLI tests, cross-platform harnesses, and development tooling stay in the GitHub repo.
+/scripts/
+/tests/
+/.moonbit-version

@@ -120,8 +120,12 @@ pub fn timeline_csv(
   device : Array[Event],
   model : ClockModel,
 ) -> String raise ClockError {
+  validate_model(model)
   let events : Array[TimedEvent] = []
   for event in reference {
+    guard event.time_s.is_finite() else {
+      raise InvalidInput("reference", "device_time_s must be finite")
+    }
     events.push({
       aligned_s: event.time_s,
       source: "reference",
@@ -130,6 +134,9 @@ pub fn timeline_csv(
     })
   }
   for event in device {
+    guard event.time_s.is_finite() else {
+      raise InvalidInput("device", "device_time_s must be finite")
+    }
     let aligned_s = model.apply(event.time_s)
     guard aligned_s.is_finite() else {
       raise CalibrationError("Aligned time overflowed")

@@ -56,6 +56,17 @@ pub fn read_clock_model(value : Json) -> ClockModel raise ClockError {
   guard value is Object(fields) else {
     raise InvalidInput("model", "Expected a model JSON object")
   }
+  for key, _ in fields.iter2() {
+    match key {
+      "device_origin_s"
+      | "reference_origin_s"
+      | "rate"
+      | "correction_knots"
+      | "start_rate"
+      | "end_rate" => ()
+      _ => raise InvalidInput("model", "Unknown model field: \{key}")
+    }
+  }
   let knots : Array[CorrectionKnot] = []
   match fields.get("correction_knots") {
     None => ()
@@ -70,6 +81,16 @@ pub fn read_clock_model(value : Json) -> ClockModel raise ClockError {
           raise InvalidInput(
             "correction_knots", "Each knot must be a JSON object",
           )
+        }
+        for key, _ in knot.iter2() {
+          match key {
+            "device_time_s" | "correction_s" => ()
+            _ =>
+              raise InvalidInput(
+                "correction_knots",
+                "Unknown knot field: \{key}",
+              )
+          }
         }
         knots.push({
           device_time_s: model_number(knot, "device_time_s"),
@@ -96,15 +117,50 @@ pub fn read_clock_model(value : Json) -> ClockModel raise ClockError {
     start_rate,
     end_rate,
   }
-  validate_knots(model)
+  validate_model(model)
   model
+}
+
+///|
+fn validate_model(model : ClockModel) -> Unit raise ClockError {
+  guard model.device_origin_s.is_finite() else {
+    raise InvalidInput("device_origin_s", "Expected a finite number")
+  }
+  guard model.reference_origin_s.is_finite() else {
+    raise InvalidInput("reference_origin_s", "Expected a finite number")
+  }
+  guard model.rate.is_finite() && model.rate > 0.0 else {
+    raise InvalidInput("rate", "Expected a positive rate")
+  }
+  guard model.correction_knots.length() <= 96 else {
+    raise InvalidInput(
+      "correction_knots", "At most 96 correction knots are supported",
+    )
+  }
+  if model.start_rate is Some(rate) {
+    guard rate.is_finite() && rate > 0.0 else {
+      raise InvalidInput("start_rate", "Expected a positive rate")
+    }
+  }
+  if model.end_rate is Some(rate) {
+    guard rate.is_finite() && rate > 0.0 else {
+      raise InvalidInput("end_rate", "Expected a positive rate")
+    }
+  }
+  guard !model.correction_knots.is_empty() ||
+    (model.start_rate is None && model.end_rate is None) else {
+    raise InvalidInput("model", "Endpoint rates require correction knots")
+  }
+  validate_knots(model)
 }
 
 ///|
 fn validate_knots(model : ClockModel) -> Unit raise ClockError {
   let knots = model.correction_knots
   for i, knot in knots.iter2() {
-    guard knot_image(model, knot).is_finite() else {
+    guard knot.device_time_s.is_finite() &&
+      knot.correction_s.is_finite() &&
+      knot_image(model, knot).is_finite() else {
       raise CalibrationError("Nonfinite corrected knot time")
     }
     if i > 0 {
@@ -124,6 +180,10 @@ pub fn ClockModel::invert(
   self : ClockModel,
   reference_time_s : Double,
 ) -> Double raise ClockError {
+  guard reference_time_s.is_finite() else {
+    raise InvalidInput("reference_time_s", "Expected a finite number")
+  }
+  validate_model(self)
   let knots = self.correction_knots
   let inverse = if knots.is_empty() {
     self.device_origin_s +
