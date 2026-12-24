@@ -330,6 +330,28 @@ def verify_edge_matching(work: Path) -> None:
         assert result["device"]["ambiguous"] == int(expected > 1)
 
 
+def verify_strict_support(work: Path) -> None:
+    model = work / "strict.json"
+    model.write_text('{"device_origin_s":0,"reference_origin_s":0,"rate":1}', encoding="ascii")
+    # Derive denominators independently from CSV IDs. Ignore ordinary events.
+    cols = ["pulse_id", "device_time_s"]
+    ref = {"a": 0, "b": 2, "c": 7, "d": 9, "x": 14}
+    dev = {"c": 7, "d": 9, "a": 0, "b": 2}
+    paths = [write_csv(work / f"support-{i}.csv", cols, list(data.items()))
+             for i, data in enumerate((ref, dev))]
+    audit = json.loads(run_cli("check-model", model, *paths, "--strict", "--independent",
+                               "--max-error-ms", "0", "--max-gap-s", "5", "--min-span-s", "9"))
+    common = set(ref) & set(dev)
+    times = sorted(ref[key] for key in common)
+    assert audit["status"] == "passed"
+    assert audit["support"] == {
+        "shared": len(common), "reference_fraction": float(Fraction(len(common), len(ref))),
+        "device_fraction": float(Fraction(len(common), len(dev))),
+        "device_span_s": max(times)-min(times), "reference_span_s": max(times)-min(times),
+        "largest_gap_s": max(b-a for a, b in zip(times, times[1:])),
+    }
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="moonclocksync-oracle-") as temp_dir:
         work = Path(temp_dir)
@@ -338,6 +360,7 @@ def main() -> None:
         verify_piecewise_and_holdouts(work)
         verify_uneven_windows(work)
         verify_edge_matching(work)
+        verify_strict_support(work)
     print("Oracle checks passed: examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges.")
 
 

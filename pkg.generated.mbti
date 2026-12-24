@@ -2,10 +2,13 @@
 package "huahai29/moonclocksync"
 
 import {
+  "moonbitlang/core/debug",
   "moonbitlang/core/json",
 }
 
 // Values
+pub fn audit_model(ClockModel, Array[Event], Array[Event], AuditPolicy, training? : (Array[Event], Array[Event])) -> AuditReport raise ClockError
+
 pub fn calibrate(Array[Event], Array[Event]) -> Calibration raise ClockError
 
 pub fn calibrate_auto(Array[Event], Array[Event]) -> Calibration raise ClockError
@@ -58,6 +61,51 @@ pub struct AnchorGap {
 pub fn AnchorGap::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
+pub(all) struct AuditPolicy {
+  max_error_ms : Double
+  independent : Bool
+  min_shared : Int32
+  min_coverage : Double
+  min_span_s : Double
+  max_gap_s : Double?
+  max_rate_ppm : Double?
+  anchor_error_ms : Double
+}
+pub fn AuditPolicy::new(Double, independent? : Bool) -> Self
+pub fn AuditPolicy::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct AuditReport {
+  status : AuditStatus
+  reasons : Array[String]
+  policy : AuditPolicy
+  support : AuditSupport
+  check : ModelCheck?
+  continuity : ClockContinuity
+  training_continuity : ClockContinuity?
+}
+pub fn AuditReport::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AuditStatus {
+  Passed
+  Exceeded
+  Insufficient
+}
+pub impl @json.ToJson for AuditStatus
+
+#derive(@json.ToJson)
+pub struct AuditSupport {
+  shared : Int32
+  reference_fraction : Double
+  device_fraction : Double
+  reference_span_s : Double
+  device_span_s : Double
+  largest_gap_s : Double
+}
+pub fn AuditSupport::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
 pub struct Calibration {
   model : ClockModel
   drift_ppm : Double
@@ -69,6 +117,7 @@ pub struct Calibration {
   inlier_min_device_time_s : Double
   inlier_max_device_time_s : Double
   coverage : CalibrationCoverage
+  continuity : ClockContinuity
   auto_selection : ModelSelection?
 }
 pub fn Calibration::to_json(Self) -> @json.Json
@@ -112,6 +161,25 @@ pub fn CalibrationOptions::default() -> Self
 pub fn CalibrationOptions::from_json(@json.Json, @json.DecodeContext) -> Self raise @json.JsonDecodeError
 pub fn CalibrationOptions::to_json(Self) -> @json.Json
 pub impl @json.FromJson for CalibrationOptions
+
+#derive(@json.ToJson)
+pub struct ClockBreak {
+  before_id : String
+  after_id : String
+  kind : String
+  before_device_s : Double
+  after_device_s : Double
+  before_reference_s : Double
+  after_reference_s : Double
+}
+pub fn ClockBreak::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct ClockContinuity {
+  breaks : Int32
+  first_break : ClockBreak?
+}
+pub fn ClockContinuity::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
 pub struct ClockModel {
@@ -168,6 +236,7 @@ pub struct EdgeMatchReport {
   max_inferred_residual_ms : Double?
   extrapolated_pairs : Int32
   intervals : Array[EdgeInterval]
+  phase_alternatives : Array[PhaseAlternative]
   reference : EdgeMatchCounts
   device : EdgeMatchCounts
 }
@@ -238,6 +307,16 @@ pub struct ModelSelection {
   validation : Verification?
 }
 pub fn ModelSelection::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct PhaseAlternative {
+  reference_shift : Int32
+  pairs : Int32
+  first : PulseAnchor
+  last : PulseAnchor
+  max_residual_ms : Double
+}
+pub fn PhaseAlternative::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
 pub(all) struct PulseAnchor {

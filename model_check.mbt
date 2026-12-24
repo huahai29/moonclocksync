@@ -46,6 +46,15 @@ pub fn check_model(
     }
   }
   let matched = pair_logs(reference, device)
+  score_model(model, matched, max_error_ms)
+}
+
+///|
+fn score_model(
+  model : ClockModel,
+  matched : MatchedPulses,
+  max_error_ms : Double?,
+) -> ModelCheck raise ClockError {
   guard !matched.pairs.is_empty() else {
     raise CalibrationError(
       "Checking a saved model requires at least one shared pulse",

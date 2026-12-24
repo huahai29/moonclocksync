@@ -19,6 +19,7 @@ pub struct EdgeMatchReport {
   max_inferred_residual_ms : Double?
   extrapolated_pairs : Int32
   intervals : Array[EdgeInterval]
+  phase_alternatives : Array[PhaseAlternative]
   reference : EdgeMatchCounts
   device : EdgeMatchCounts
 }
@@ -709,6 +710,9 @@ pub fn match_edges_configured(
         Some((inferred.max_residual_s * 1_000.0).min(tolerance_ms))
       },
       intervals,
+      phase_alternatives: adjacent_phases(
+        ref_side, dev_side, tolerance_s, bound,
+      ),
       reference: ref_side.counts(outside_reference),
       device: dev_side.counts(outside_device),
     },

@@ -8,6 +8,16 @@ MoonClockSync 用于在测试结束后离线对齐两台设备的日志。以控
 
 文档导航：[接口契约与阈值](docs/接口契约.md) · [CLI 安全交付](docs/CLI安全交付.md) · [验证记录](docs/验证记录.md) · [更新记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md)
 
+## 严格验收
+
+普通命令保留原来的校准和导出流程。需要阻止错误结果写入时，使用 `--strict`，给出误差上限和**未参与配对、筛选、拟合或选模**的独立标记。独立标记必须有可靠的 `pulse_id`。每对标记都要通过，不剔除验收点。
+
+```sh
+moon run --target js cmd/main -- align examples/reference.csv examples/device.csv verified.csv --strict --evidence examples/check-reference.csv examples/check-device.csv --max-error-ms 3
+```
+
+退出码 `0` 表示通过，`3` 表示超限，`4` 表示证据不足，`2` 表示输入或执行错误。严格对齐只在通过后写入新文件。验收脉冲数量、双方覆盖比例、时间跨度、最大间隔和时钟连续性均可核查，见[接口契约](docs/接口契约.md)。
+
 ## 语言分工与模块
 
 | 语言 | 在项目中做什么 |
@@ -22,6 +32,7 @@ MoonClockSync 用于在测试结束后离线对齐两台设备的日志。以控
 | 线性与筛选 | 居中 OLS、局部漂移 MAD 筛选、覆盖诊断 | `calibration.mbt`、`coverage.mbt` |
 | 分段与选型 | 等时窗口中位数节点、模型校验/反演、自动选型、四组留出验证 | `piecewise.mbt`、`model.mbt`、`automatic.mbt`、`verification.mbt` |
 | 模型验收 | 用新脉冲检查已有模型，定位误差最大的脉冲和超限数量 | `model_check.mbt` |
+| 严格验收 | 证据覆盖、重用检查、时基中断和相邻周期错位提示 | `audit.mbt`、`continuity.mbt`、`phase.mbt` |
 | 无编号配对 | 脉冲沿日志解析、区间滑窗配对、迭代细化与有界外推 | `edge_log.mbt`、`edge_matching.mbt` |
 | 配置与版本 | 校准选项解析/校验、单一版本与源码指纹 | `options.mbt`、`version.mbt` |
 | 宿主与示例 | Node.js CLI 入口、纯 MoonBit 库示例 | `cmd/main/`、`examples/library/` |

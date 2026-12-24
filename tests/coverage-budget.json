@@ -2,6 +2,9 @@
   "scope": "All instrumented executable lines in root production MoonBit files; clean JS MoonBit unit tests only. Not branch coverage, host coverage or integration coverage.",
   "max_uncovered": 30,
   "files": {
+    "audit.mbt": 1,
+    "continuity.mbt": 1,
+    "phase.mbt": 2,
     "automatic.mbt": 4,
     "calibration.mbt": 4,
     "coverage.mbt": 2,

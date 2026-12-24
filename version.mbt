@@ -3,7 +3,7 @@
 ///|
 /// Package version kept in sync with moon.mod.
 pub fn version() -> String {
-  "0.6.1"
+  "0.7.0"
 }
 
 ///|
@@ -11,7 +11,7 @@ pub fn version() -> String {
 pub fn provenance_json() -> Json {
   {
     "name": "MoonClockSync",
-    "version": "0.6.1",
-    "source_digest": "sha256:4ef3f7f3da526d7edd3ef7c2eefbb66c73a5c71da56f8fe845dc49c421106ada",
+    "version": "0.7.0",
+    "source_digest": "sha256:a05e416d7c6510c56a571f64cc19f89c759499ad73424c81cd4ce668cbaff5f2",
   }
 }
