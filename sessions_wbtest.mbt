@@ -119,3 +119,33 @@ test "tied event times retain the input order within a session" {
   assert_eq(observations.events[0].reason, "unqualified_evidence")
   assert_true(observations.events[0].bounds is None)
 }
+
+///|
+test "strict alignment respects the fit's original discontinuity diagnostic" {
+  let reference = audit_points(Array::makei(20, i => i.to_double()))
+  let device = reference.copy()
+  device[5] = { ..device[5], time_s: 5.005, }
+  let evidence = audit_points([0.5, 1.5, 2.5], prefix="C")
+  let r = SessionLog::new(reference.map(x => ("A", x)))
+  let d = SessionLog::new(device.map(x => ("A", x)))
+  let e = SessionLog::new(evidence.map(x => ("A", x)))
+  let policy = AuditPolicy::new(10, independent=true)
+  let aligned = align_sessions(r, d, policy~, evidence=(e, e))
+  assert_eq(aligned.report.sessions[0].calibration.continuity.breaks, 2)
+  assert_eq(aligned.report.status, Some(Insufficient))
+  assert_true(aligned.timeline_csv is None)
+  let saved = audit_sessions(
+    read_session_sources(Json(aligned.report)),
+    e,
+    e,
+    policy,
+    training=(r, d),
+  )
+  assert_eq(saved.status, aligned.report.status.unwrap())
+}
+
+///|
+test "anchor CSV cannot combine distinct named sessions" {
+  let csv = "session_id,reference_pulse,device_pulse\nA,1,1\nB,2,2"
+  assert_true(fails_clock_error(() => ignore(read_pulse_anchors(csv))))
+}

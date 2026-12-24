@@ -157,6 +157,49 @@ fn evidence_support(matched : MatchedPulses) -> AuditSupport raise ClockError {
 }
 
 ///|
+fn check_support(
+  support : AuditSupport,
+  pairs : Array[Pair],
+  policy : AuditPolicy,
+  reasons : Array[String],
+) -> Unit {
+  if support.shared < policy.min_shared {
+    reasons.push("too_few_shared")
+  }
+  if support.reference_fraction < policy.min_coverage {
+    reasons.push("low_reference_coverage")
+  }
+  if support.device_fraction < policy.min_coverage {
+    reasons.push("low_device_coverage")
+  }
+  let minimum = policy.min_span_s
+  if minimum > 0.0 {
+    let short = if pairs.length() < 2 {
+      true
+    } else {
+      let a = pairs[0]
+      let b = pairs[pairs.length() - 1]
+      compare_duration(a.reference_s, b.reference_s, minimum) < 0 ||
+      compare_duration(a.device_s, b.device_s, minimum) < 0
+    }
+    if short {
+      reasons.push("short_span")
+    }
+  }
+  if policy.max_gap_s is Some(limit) && support.largest_gap_s >= limit {
+    for i in 1..<pairs.length() {
+      let a = pairs[i - 1]
+      let b = pairs[i]
+      if compare_duration(a.reference_s, b.reference_s, limit) > 0 ||
+        compare_duration(a.device_s, b.device_s, limit) > 0 {
+        reasons.push("long_gap")
+        break
+      }
+    }
+  }
+}
+
+///|
 // Re-labelling the same sample must not make it independent. Incomplete
 // matches are checked too: a one-sided input may have affected matching.
 fn reused_pulse(fit : Array[Event], evidence : Array[Event]) -> Bool {
@@ -179,7 +222,8 @@ fn reused_pulse(fit : Array[Event], evidence : Array[Event]) -> Bool {
 
 ///|
 /// Audit all shared validation markers without refitting or screening them.
-/// Supplying the training rows additionally checks for leakage and clock resets.
+/// Always check the device's ordinary events. Optional training rows provide
+/// additional leakage and continuity checks without changing the event set.
 pub fn audit_model(
   model : ClockModel,
   reference : Array[Event],
@@ -187,11 +231,29 @@ pub fn audit_model(
   policy : AuditPolicy,
   training? : (Array[Event], Array[Event]),
 ) -> AuditReport raise ClockError {
-  let events = match training {
-    Some((_, rows)) => rows
-    None => device
-  }
-  audit_events(model, reference, device, events, policy, training?).report
+  audit_events(model, reference, device, device, policy, training?).report
+}
+
+///|
+/// Apply the same warnings on first export and on reload of the fitted report.
+pub fn Calibration::audit(
+  self : Calibration,
+  reference : Array[Event],
+  device : Array[Event],
+  policy : AuditPolicy,
+  training~ : (Array[Event], Array[Event]),
+  session_id? : String,
+) -> AuditReport raise ClockError {
+  audit_events(
+    self.model,
+    reference,
+    device,
+    training.1,
+    policy,
+    training~,
+    session_id?,
+    reported_training_breaks=self.continuity.breaks,
+  ).report
 }
 
 ///|
@@ -206,6 +268,7 @@ pub fn audit_events(
   training? : (Array[Event], Array[Event]),
   session_id? : String,
   reported_training_breaks? : Int32,
+  require_training~ : Bool = false,
 ) -> AuditedEvents raise ClockError {
   validate_model(model)
   policy.validate()
@@ -218,29 +281,14 @@ pub fn audit_events(
   }
   let reasons = []
   let exceeded = check is Some({ passed: Some(false), .. })
-  if exceeded {
-    reasons.push("pulse_limit_exceeded")
-  }
   if !policy.independent {
     reasons.push("independence_unconfirmed")
   }
+  if require_training && training is None {
+    reasons.push("training_recheck_required")
+  }
   if reported_training_breaks is Some(count) && count != 0 {
     reasons.push("reported_training_discontinuity")
-  }
-  if support.shared < policy.min_shared {
-    reasons.push("too_few_shared")
-  }
-  if support.reference_fraction < policy.min_coverage {
-    reasons.push("low_reference_coverage")
-  }
-  if support.device_fraction < policy.min_coverage {
-    reasons.push("low_device_coverage")
-  }
-  if support.reference_span_s.min(support.device_span_s) < policy.min_span_s {
-    reasons.push("short_span")
-  }
-  if policy.max_gap_s is Some(max_gap) && support.largest_gap_s > max_gap {
-    reasons.push("long_gap")
   }
   let noise = if policy.max_rate_ppm is Some(_) {
     policy.anchor_error_ms
@@ -273,13 +321,16 @@ pub fn audit_events(
     )
     if raw.breaks > 0 {
       reasons.push("training_discontinuity")
-    } else if !reused &&
-      continuity.breaks == 0 &&
-      policy.max_rate_ppm is Some(ppm) {
+    } else if !reused && continuity.breaks == 0 {
       // Training may veto an assumption, never shrink an independent bound.
       let combined = original.pairs + matched.pairs
       combined.sort_by(compare_pairs)
-      if !consistent_markers(combined, ppm, noise) {
+      let compatible = match policy.max_rate_ppm {
+        Some(ppm) => consistent_markers(combined, ppm, noise)
+        None =>
+          inspect_continuity(combined, model, Some(noise), None).breaks == 0
+      }
+      if !compatible {
         reasons.push("inconsistent_training_and_evidence")
       }
     }
@@ -287,11 +338,30 @@ pub fn audit_events(
   } else {
     None
   }
+  // Invalid independence or clock assumptions preclude a bound. Sparse
+  // but sound evidence can still prove a violation, never a success.
+  let valid = reasons.is_empty()
+  check_support(support, matched.pairs, policy, reasons)
+  let quality : EvidenceUse = if !valid {
+    Unavailable
+  } else if reasons.is_empty() {
+    Full
+  } else {
+    RejectOnly
+  }
+  if exceeded {
+    reasons.push("pulse_limit_exceeded")
+  }
   let assessments = assess_events(
     model,
-    matched.pairs,
+    if continuity.breaks == 0 {
+      matched.pairs
+    } else {
+      []
+    },
     events,
     policy,
+    quality,
     reasons,
     session_id,
   )

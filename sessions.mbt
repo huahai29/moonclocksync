@@ -155,15 +155,13 @@ pub fn align_sessions(
           )
         None => ([], [])
       }
-      let outcome = audit_events(
-          fit.model,
-          checks_r,
-          checks_d,
-          d,
-          gate,
-          training=(r, d),
-          session_id=id,
-        ).report
+      let outcome = fit.audit(
+        checks_r,
+        checks_d,
+        gate,
+        training=(r, d),
+        session_id=id,
+      )
       status = Some(combine_status(status.unwrap_or(Passed), outcome.status))
       Some(outcome)
     } else {

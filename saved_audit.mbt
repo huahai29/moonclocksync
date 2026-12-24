@@ -3,11 +3,12 @@
 pub struct AuditSource {
   model : ClockModel
   reported_breaks : Int32?
+  needs_training : Bool
 }
 
 ///|
 pub fn AuditSource::new(model : ClockModel) -> AuditSource {
-  { model, reported_breaks: None, }
+  { model, reported_breaks: None, needs_training: false, }
 }
 
 ///|
@@ -17,6 +18,32 @@ fn break_count(value : Json?, field : String) -> Int32? raise ClockError {
     Some(Object(info)) if info.get("breaks") is Some(count) =>
       Some(json_count(count, field))
     _ => raise InvalidInput(field, "Expected a nonnegative break count")
+  }
+}
+
+///|
+fn needs_training_check(value : Json?) -> Bool raise ClockError {
+  match value {
+    None => false
+    Some(Array(reasons)) => {
+      let mut required = false
+      for reason in reasons {
+        guard reason is String(name) else {
+          raise InvalidInput(
+            "audit.reasons", "Expected a list of reason strings",
+          )
+        }
+        match name {
+          "evidence_reused"
+          | "training_incomplete"
+          | "inconsistent_training_and_evidence"
+          | "training_recheck_required" => required = true
+          _ => ()
+        }
+      }
+      required
+    }
+    _ => raise InvalidInput("audit.reasons", "Expected an array")
   }
 }
 
@@ -32,12 +59,15 @@ pub fn read_audit_source(value : Json) -> AuditSource raise ClockError {
     _ => raise InvalidInput("calibration", "Expected a JSON object")
   }
   let raw = break_count(fields.get("continuity"), "continuity.breaks")
-  let strict = match outer.get("audit") {
-    None => None
+  let (strict, needs_training) = match outer.get("audit") {
+    None => (None, false)
     Some(Object(check)) =>
-      break_count(
-        check.get("training_continuity"),
-        "audit.training_continuity.breaks",
+      (
+        break_count(
+          check.get("training_continuity"),
+          "audit.training_continuity.breaks",
+        ),
+        needs_training_check(check.get("reasons")),
       )
     _ => raise InvalidInput("audit", "Expected an audit object")
   }
@@ -48,7 +78,7 @@ pub fn read_audit_source(value : Json) -> AuditSource raise ClockError {
     (Some(_), None) => raw
     _ => strict
   }
-  { model, reported_breaks, }
+  { model, reported_breaks, needs_training, }
 }
 
 ///|
@@ -95,6 +125,7 @@ pub fn AuditSource::audit(
     session_id?,
     training?,
     reported_training_breaks?=self.reported_breaks,
+    require_training=self.needs_training,
   )
 }
 

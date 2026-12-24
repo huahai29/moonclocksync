@@ -169,3 +169,104 @@ test "moving a regular pulse train by one edge yields a witness, not a correctio
     }).report.phase_alternatives.is_empty(),
   )
 }
+
+///|
+test "a reset between interleaved training and evidence is visible even without a rate" {
+  let train = audit_points([0, 1, 2])
+  let r = audit_points([0.5, 1.0001, 1.5], prefix="C")
+  let d = audit_points([0.5, 0.9999, 1.5], prefix="C")
+  let p = AuditPolicy::new(1.0, independent=true)
+  let result = audit_model(audit_identity(), r, d, p, training=(train, train))
+  assert_eq(result.training_continuity.unwrap().breaks, 0)
+  assert_eq(result.continuity.breaks, 0)
+  assert_eq(result.status, Insufficient)
+  assert_true(result.reasons.contains("inconsistent_training_and_evidence"))
+}
+
+///|
+test "weak coverage cannot conceal definite failure or authorize a success" {
+  let a = audit_points([0, 1, 2])
+  let m = { ..audit_identity(), rate: 1.001, }
+  let p = {
+    ..AuditPolicy::new(3.0, independent=true),
+    min_shared: 4,
+    max_rate_ppm: Some(0),
+  }
+  let checked = audit_events(m, a, a, [measure(0.25), measure(100)], p)
+  assert_eq(checked.report.status, Exceeded)
+  assert_eq(checked.events[0].status, Insufficient)
+  assert_true(checked.events[0].bounds is None)
+  assert_eq(checked.events[1].status, Exceeded)
+  assert_true(checked.events[1].bounds.unwrap().best_error_ms > 99)
+  assert_true(checked.report.reasons.contains("too_few_shared"))
+  let blocked = audit_events(m, a, a, [measure(100)], {
+    ..p,
+    independent: false,
+  })
+  assert_eq(blocked.report.status, Insufficient)
+  assert_true(blocked.events[0].bounds is None)
+}
+
+///|
+test "a saved model always assesses validation events even with training supplied" {
+  let p = AuditPolicy::new(1.0, independent=true)
+  let train = audit_points([0.5, 1.5, 2.5])
+  let a = audit_points([0, 1, 2], prefix="C")
+  let checked = audit_model(
+    audit_identity(),
+    a,
+    a + [measure(100)],
+    p,
+    training=(train, train),
+  )
+  assert_eq(checked.status, Insufficient)
+  assert_eq(checked.events.total, 1)
+  assert_eq(checked.events.first_issue.unwrap().reason, "rate_bound_missing")
+}
+
+///|
+test "strict duration gates compare unrounded binary64 differences" {
+  let m = audit_identity()
+  let p = AuditPolicy::new(1.0, independent=true)
+  let delta = 1.0 / 36028797018963968.0
+  let left = audit_points([-delta, 1, 2])
+  let right = audit_points([delta, 1, 2])
+  let exact = audit_points([0, 1, 2])
+  let gap = { ..p, max_gap_s: Some(1.0), }
+  let span = { ..p, min_span_s: 2.0, }
+  assert_eq(audit_model(m, left, left, gap).reasons, ["long_gap"])
+  assert_eq(audit_model(m, right, right, span).reasons, ["short_span"])
+  assert_eq(audit_model(m, exact, exact, gap).status, Passed)
+  assert_eq(audit_model(m, exact, exact, span).status, Passed)
+  assert_eq(audit_model(m, right, right, gap).status, Passed)
+  assert_eq(audit_model(m, left, left, span).status, Passed)
+}
+
+///|
+test "one marker never establishes any positive time span" {
+  let a = audit_points([5])
+  let result = audit_model(audit_identity(), a, a, {
+    ..gap_policy(),
+    min_span_s: 0.1,
+  })
+  assert_eq(result.status, Insufficient)
+  assert_true(result.reasons.contains("short_span"))
+}
+
+///|
+test "phase diagnostics skip missing IDs and overflowing shifted spans" {
+  let r = MatchSide::new([-1.0e308, 0, 1, 2, 1.0e308])
+  let d = MatchSide::new([-1.0e308, -1, 0, 1, 1.0e308])
+  for i in 0..<5 {
+    set_pair(r, d, i, i)
+  }
+  d.ids[0] = "unknown"
+  assert_true(adjacent_phases(r, d, 0.001, None).is_empty())
+  set_pair(r, d, 0, 0)
+  // Shifting either way retains both opposite extremes on the device side.
+  let wide = MatchSide::new([-1.7e308, -1.6e308, 0, 1.6e308, 1.7e308])
+  for i in 0..<5 {
+    set_pair(r, wide, i, i)
+  }
+  assert_true(adjacent_phases(r, wide, 0.001, None).is_empty())
+}

@@ -12,6 +12,6 @@ pub fn provenance_json() -> Json {
   {
     "name": "MoonClockSync",
     "version": "0.9.0",
-    "source_digest": "sha256:bc42ddec13fe6b04598617b17d62acd01c0f128f0f4120338126930efb31758c",
+    "source_digest": "sha256:8afbc0548539e887f93b3a79282e82d76e9d1568e702ac338e3ff316a6a1e60f",
   }
 }

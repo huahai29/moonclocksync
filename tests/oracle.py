@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 from fractions import Fraction
+from itertools import combinations
 import json
 import math
 from pathlib import Path
@@ -20,7 +21,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run_cli(*args: object) -> str:
+def run_cli(*args: object, status: int = 0) -> str:
     result = subprocess.run(
         ["moon", "run", "--target", "js", "cmd/main", "--", *map(str, args)],
         cwd=ROOT,
@@ -29,7 +30,7 @@ def run_cli(*args: object) -> str:
         timeout=90,
         check=False,
     )
-    if result.returncode != 0:
+    if result.returncode != status:
         raise AssertionError(f"CLI failed ({result.returncode}): {result.stderr}")
     return result.stdout
 
@@ -412,6 +413,86 @@ def verify_saved_comparison(work: Path) -> None:
         assert Fraction(change["current_s"]) == events[i][1]
 
 
+def verify_phase_and_search(work: Path) -> None:
+    # A train of equally spaced edges admits offset alternatives. Enumerate
+    # every subset on each side; at 0 ppm all observed offsets must coincide.
+    values = list(range(6))
+    ref = write_csv(work / "phase-r.csv", ["device_time_s"], [(x + 12,) for x in values])
+    dev = write_csv(work / "phase-d.csv", ["device_time_s"], [(x,) for x in values])
+    anchors = write_csv(work / "phase-a.csv", ["reference_pulse", "device_pulse"], [(1, 1), (6, 6)])
+    matched = json.loads(run_cli("match-edges", ref, dev, anchors, "1"))
+    assert matched["trusted_pairs"] == 2 and matched["inferred_pairs"] == 4
+    candidates = matched["phase_alternatives"]
+    assert [p["reference_shift"] for p in candidates] == [-1, 1]
+    for phase in candidates:
+        shift = phase["reference_shift"]
+        mapped = [(x + shift, x) for x in values if x + shift in values]
+        assert phase["pairs"] == len(mapped) and phase["max_residual_ms"] == 0
+        for key, (a, b) in (("first", mapped[0]), ("last", mapped[-1])):
+            assert phase[key] == {"reference_pulse": a + 1, "device_pulse": b + 1}
+    for force in (False, True):
+        solutions = []
+        for n in range(3, len(values) + 1):
+            for a in combinations(values, n):
+                for b in combinations(values, n):
+                    path = tuple(zip(a, b))
+                    if force and not {(0, 0), (5, 5)}.issubset(path):
+                        continue
+                    if len({x + 12 - y for x, y in path}) == 1:
+                        solutions.append(path)
+        opts = [anchors] if force else []
+        result = json.loads(run_cli("probe-edges", ref, dev, *opts, "--max-rate-ppm", "0"))
+        highest = max(map(len, solutions))
+        assert result["feasible_count"] == len(solutions) and result["maximum_pairs"] == highest
+        assert result["maximum_count"] == sum(len(p) == highest for p in solutions)
+        assert result["status"] == "ambiguous" and result["witness"] != result["alternative"]
+        for key in ("witness", "alternative"):
+            assert tuple((p["reference_pulse"]-1, p["device_pulse"]-1) for p in result[key]) in solutions
+
+
+def verify_sessions_and_continuity(work: Path) -> None:
+    out = work / "sessions.csv"
+    report = json.loads(run_cli("align-sessions", ROOT / "examples/session-reference.csv",
+                                ROOT / "examples/session-device.csv", out))
+    assert {s["session_id"] for s in report["sessions"]} == {"start", "restart"}
+    with out.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 14
+    offsets = {"start": 0, "restart": 118}
+    for row in rows:
+        shift = offsets[row["session_id"]] if row["source"] == "device" else 0
+        assert Fraction(row["aligned_time_s"]) == Fraction(row["device_time_s"]) + shift
+    assert [Fraction(row["aligned_time_s"]) for row in rows] == sorted(
+        Fraction(row["aligned_time_s"]) for row in rows)
+    cols = ["pulse_id", "device_time_s"]
+    training = [(f"T{i}", i) for i in range(3)]
+    r = [("a", .5), ("b", 1.0001), ("c", 1.5)]
+    d = [("a", .5), ("b", .9999), ("c", 1.5)]
+    order = sorted(zip(training + r, training + d), key=lambda z: z[0][1])
+    assert sum(a[1][1] >= b[1][1] for a, b in zip(order, order[1:])) == 1
+    train = write_csv(work / "train.csv", cols, training)
+    er = write_csv(work / "check-r.csv", cols, r)
+    ed = write_csv(work / "check-d.csv", cols, d)
+    target = work / "rejected.csv"
+    report = json.loads(run_cli("align", train, train, target, "--strict", "--max-error-ms", "1",
+                                "--evidence", er, ed, status=4))
+    gate = report["audit"]
+    saved = work / "conflict.json"
+    saved.write_text(json.dumps(report), encoding="utf8")
+    repeated = json.loads(run_cli("audit", saved, er, ed, "--independent", "--max-error-ms", "1", status=4))
+    assert "training_recheck_required" in repeated["reasons"]
+    assert not target.exists() and "inconsistent_training_and_evidence" in gate["reasons"]
+    model = work / "strict.json"
+    model.write_text('{"device_origin_s":0,"reference_origin_s":0,"rate":1}', encoding="ascii")
+    for sign, option, limit in [(-1, "--max-gap-s", 1), (1, "--min-span-s", 2)]:
+        t0 = Fraction(sign, 2**55)
+        assert (1 - t0 > limit) if sign == -1 else (2 - t0 < limit)
+        evidence = write_csv(work / "duration.csv", cols, [("a", float(t0)), ("b", 1), ("c", 2)])
+        result = json.loads(run_cli("audit", model, evidence, evidence, "--independent",
+                                    "--max-error-ms", "1", option, limit, status=4))
+        assert result["reasons"] == (["long_gap"] if sign < 0 else ["short_span"])
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="moonclocksync-oracle-") as temp_dir:
         work = Path(temp_dir)
@@ -423,7 +504,9 @@ def main() -> None:
         verify_strict_support(work)
         verify_exact_event_bounds(work)
         verify_saved_comparison(work)
-    print("Oracle checks passed: examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, saved-model differences.")
+        verify_phase_and_search(work)
+        verify_sessions_and_continuity(work)
+    print("Oracle checks passed: examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, saved-model differences, phase search, sessions and continuity.")
 
 
 if __name__ == "__main__":

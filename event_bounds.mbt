@@ -250,11 +250,19 @@ fn explain_time(
 }
 
 ///|
+priv enum EvidenceUse {
+  Full
+  RejectOnly
+  Unavailable
+}
+
+///|
 fn assess_events(
   model : ClockModel,
   pairs : Array[Pair],
   rows : Array[Event],
   policy : AuditPolicy,
+  quality : EvidenceUse,
   reasons : Array[String],
   session_id : String?,
 ) -> Array[EventAssessment] raise ClockError {
@@ -275,10 +283,8 @@ fn assess_events(
       .max(clock_precision(aligned))
   }
   let mut unavailable = "unqualified_evidence"
-  let ordered = !reasons.contains("evidence_discontinuity")
-  let qualified = reasons.all(reason => reason == "pulse_limit_exceeded")
   let envelope = if policy.max_rate_ppm is Some(ppm) {
-    if ordered && !pairs.is_empty() {
+    if !pairs.is_empty() {
       for p in pairs {
         precision = precision
           .max(clock_precision(p.device_s))
@@ -295,10 +301,9 @@ fn assess_events(
         unavailable = "inconsistent_markers"
         reasons.push(unavailable)
       }
-      if qualified {
-        candidate
-      } else {
-        None
+      match quality {
+        Unavailable => None
+        Full | RejectOnly => candidate
       }
     } else {
       None
@@ -310,20 +315,29 @@ fn assess_events(
     }
     None
   }
-  let usable = if ordered { pairs } else { [] }
   let assessments = []
   for i, row in events.iter2() {
-    assessments.push(
-      explain_time(
-        i + 1,
-        session_id,
-        row,
-        mapped[i],
-        usable,
-        envelope,
-        unavailable,
-      ),
+    let assessment = explain_time(
+      i + 1,
+      session_id,
+      row,
+      mapped[i],
+      pairs,
+      envelope,
+      unavailable,
     )
+    if quality is RejectOnly &&
+      assessment.status != Exceeded &&
+      assessment.bounds is Some(_) {
+      assessments.push({
+        ..assessment,
+        bounds: None,
+        status: Insufficient,
+        reason: "insufficient_coverage",
+      })
+    } else {
+      assessments.push(assessment)
+    }
   }
   assessments
 }

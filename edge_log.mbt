@@ -97,7 +97,12 @@ pub fn read_pulse_anchors(
   input : String,
   source~ : String = "anchors",
 ) -> Array[PulseAnchor] raise ClockError {
-  let table = read_csv_table(input, source, ["reference_pulse", "device_pulse"])
+  let table = read_csv_table(input, source, [
+    "reference_pulse", "device_pulse", "session_id",
+  ])
+  if table.columns.contains("session_id") {
+    raise InvalidInput(source, "Process anchor sessions separately")
+  }
   guard (
       table.columns.get("reference_pulse"),
       table.columns.get("device_pulse"),

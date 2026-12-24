@@ -193,3 +193,45 @@ test "anchor uncertainty requires a physical rate bound" {
     fails_clock_error(() => ignore(audit_model(audit_identity(), a, a, policy))),
   )
 }
+
+///|
+test "reloading a conflicting joint timeline cannot silently drop its known contradiction" {
+  let train = audit_points([0, 1, 2])
+  let fit = calibrate(train, train)
+  let r = audit_points([0.5, 1.0001, 1.5], prefix="C")
+  let d = audit_points([0.5, 0.9999, 1.5], prefix="C")
+  let p = AuditPolicy::new(1.0, independent=true)
+  let original = fit.audit(r, d, p, training=(train, train))
+  assert_eq(original.status, Insufficient)
+  assert_eq(original.training_continuity.unwrap().breaks, 0)
+  let saved = read_audit_source({
+    "calibration": Json(fit),
+    "audit": Json(original),
+  })
+  let replay = saved.audit(r, d, [], p)
+  assert_eq(replay.report.status, Insufficient)
+  assert_true(replay.report.reasons.contains("training_recheck_required"))
+  assert_eq(
+    saved.audit(r, d, [], p, training=(train, train)).report.status,
+    Insufficient,
+  )
+  assert_eq(
+    saved.audit(r, r, [], p, training=(train, train)).report.status,
+    Passed,
+  )
+  let overlap = fit.audit(train, train, p, training=(train, train))
+  let leaked = read_audit_source({
+    "calibration": Json(fit),
+    "audit": Json(overlap),
+  })
+  assert_eq(leaked.audit(train, train, [], p).report.status, Insufficient)
+  for invalid in ([{ "reasons": "ok" }, { "reasons": [false] }] : Array[Json]) {
+    assert_true(
+      fails_clock_error(() => {
+        ignore(
+          read_audit_source({ "calibration": Json(fit), "audit": invalid }),
+        )
+      }),
+    )
+  }
+}

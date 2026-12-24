@@ -65,6 +65,16 @@ fn run_sessions(
 }
 
 ///|
+fn load_evidence(
+  options : CommandOptions,
+) -> (Array[@clock.Event], Array[@clock.Event]) raise @clock.ClockError {
+  match options.evidence {
+    Some((r, d)) => (load(r), load(d))
+    None => ([], [])
+  }
+}
+
+///|
 fn apply_file(
   model_path : String,
   device_path : String,
@@ -77,10 +87,7 @@ fn apply_file(
       raise @clock.InvalidInput(device_path, "No rows to apply")
     }
     let source = @clock.read_audit_source(read_json(model_path, limit_mib=64))
-    let (r, d) = match options.evidence {
-      Some((r, d)) => (load(r), load(d))
-      None => ([], [])
-    }
+    let (r, d) = load_evidence(options)
     let training = match options.training {
       Some((a, b)) => Some((load(a), load(b)))
       None => None

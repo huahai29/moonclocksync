@@ -152,3 +152,17 @@ fn ClockUnits::observed(
   let offset = self.micros(r) - self.micros(d)
   { lower: offset - self.jitter, upper: offset + self.jitter, }
 }
+
+///|
+// Rounding is monotone, so only a tie with the supplied limit can change
+// the decision. Compare the original binary64 coordinates exactly on ties.
+fn compare_duration(a : Double, b : Double, limit : Double) -> Int32 {
+  let distance = (a - b).abs()
+  if distance != limit || a == 0.0 || b == 0.0 || a == b {
+    return distance.compare(limit)
+  }
+  let bits = clock_precision(a)
+    .max(clock_precision(b))
+    .max(clock_precision(limit))
+  (ticks(a, bits) - ticks(b, bits)).abs().compare(ticks(limit, bits))
+}

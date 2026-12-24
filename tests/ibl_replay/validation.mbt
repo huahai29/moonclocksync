@@ -36,13 +36,13 @@ fn phase_run(
   let v = @clock.verify(edges.reference, edges.device)
   let source = @clock.read_audit_source(@json.parse(Json(fit).stringify()))
   let policy = @clock.AuditPolicy::new(1.0, independent=true)
-  let gates = @clock.audit_model(
-    source.model,
-    reference[cut:].to_owned(),
-    device[cut:].to_owned(),
-    policy,
-    training=(edges.reference, edges.device),
-  )
+  let gates = source.audit(
+      reference[cut:].to_owned(),
+      device[cut:].to_owned(),
+      edges.device,
+      policy,
+      training=(edges.reference, edges.device),
+    ).report
   let check = gates.check.unwrap()
   let ids : Map[String, String] = Map([])
   for i, row in edges.reference.iter2() {
@@ -142,6 +142,7 @@ fn event_run(
       events,
       gate,
       training=(fit_r, fit_d),
+      reported_training_breaks=fitted.continuity.breaks,
     )
     let mut max_error_ms = 0.0
     let outside = []

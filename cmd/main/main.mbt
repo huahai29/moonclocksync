@@ -154,17 +154,8 @@ fn align(
     None => Json(fitted)
   }
   if options.strict is Some(policy) {
-    let (r, d) = match options.evidence {
-      Some((r, d)) => (load(r), load(d))
-      None => ([], [])
-    }
-    let audit = @clock.audit_model(
-      fitted.model,
-      r,
-      d,
-      policy,
-      training=(reference, device),
-    )
+    let (r, d) = load_evidence(options)
+    let audit = fitted.audit(r, d, policy, training=(reference, device))
     if report is Object(fields) {
       fields.set("audit", Json(audit))
     }

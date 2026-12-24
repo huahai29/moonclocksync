@@ -9,7 +9,7 @@ import {
 // Values
 pub fn align_sessions(SessionLog, SessionLog, mode? : CalibrationMode, options? : CalibrationOptions, policy? : AuditPolicy, evidence? : (SessionLog, SessionLog)) -> SessionAlignment raise ClockError
 
-pub fn audit_events(ClockModel, Array[Event], Array[Event], Array[Event], AuditPolicy, training? : (Array[Event], Array[Event]), session_id? : String, reported_training_breaks? : Int32) -> AuditedEvents raise ClockError
+pub fn audit_events(ClockModel, Array[Event], Array[Event], Array[Event], AuditPolicy, training? : (Array[Event], Array[Event]), session_id? : String, reported_training_breaks? : Int32, require_training? : Bool) -> AuditedEvents raise ClockError
 
 pub fn audit_model(ClockModel, Array[Event], Array[Event], AuditPolicy, training? : (Array[Event], Array[Event])) -> AuditReport raise ClockError
 
@@ -109,6 +109,7 @@ pub fn AuditReport::to_json(Self) -> @json.Json
 pub struct AuditSource {
   model : ClockModel
   reported_breaks : Int32?
+  needs_training : Bool
 }
 pub fn AuditSource::audit(Self, Array[Event], Array[Event], Array[Event], AuditPolicy, session_id? : String, training? : (Array[Event], Array[Event])) -> AuditedEvents raise ClockError
 pub fn AuditSource::new(ClockModel) -> Self
@@ -153,6 +154,7 @@ pub struct Calibration {
   continuity : ClockContinuity
   auto_selection : ModelSelection?
 }
+pub fn Calibration::audit(Self, Array[Event], Array[Event], AuditPolicy, training~ : (Array[Event], Array[Event]), session_id? : String) -> AuditReport raise ClockError
 pub fn Calibration::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)

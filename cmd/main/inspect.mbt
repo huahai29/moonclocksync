@@ -2,33 +2,44 @@
 fn select_source(
   value : Json,
   session : String?,
-) -> @clock.AuditSource raise @clock.ClockError {
+) -> (@clock.AuditSource, Map[String, @clock.AuditSource]) raise @clock.ClockError {
   if session is Some(id) {
     let models = @clock.read_session_sources(value)
     guard models.get(id) is Some(selected) else {
       raise @clock.InvalidInput("session", "Model has no session \{id}")
     }
-    selected
+    (selected, models)
   } else {
     if value is Object(fields) && fields.contains("sessions") {
       raise @clock.InvalidInput(
         "session", "Choose --session ID for a multi-session model",
       )
     }
-    @clock.read_audit_source(value)
+    (@clock.read_audit_source(value), Map([]))
   }
 }
 
 ///|
-fn load_pair(
-  reference : String,
-  device : String,
-  session_id : String?,
-) -> (Array[@clock.Event], Array[@clock.Event]) raise @clock.ClockError {
-  match session_id {
-    None => (load(reference), load(device))
-    Some(id) =>
-      (load_sessions(reference).events(id), load_sessions(device).events(id))
+fn session_rows(
+  path : String,
+  id : String,
+  models : Map[String, @clock.AuditSource],
+  evidence~ : Bool = false,
+) -> Array[@clock.Event] raise @clock.ClockError {
+  let rows = load_sessions(path)
+  let mut found = false
+  for key in rows.ids() {
+    guard models.contains(key) else {
+      raise @clock.InvalidInput(path, "No model for session \{key}")
+    }
+    if key == id {
+      found = true
+    }
+  }
+  if evidence && !found {
+    []
+  } else {
+    rows.events(id)
   }
 }
 
@@ -68,15 +79,24 @@ fn inspect_report(
     ignore(gate_passed(report.status))
     return Json(report)
   }
-  let source = select_source(data, session_id)
-  let (r, d) = load_pair(reference, device, session_id)
-  let training = match options.training {
-    Some((a, b)) => Some(load_pair(a, b, session_id))
-    None => None
+  let (source, models) = select_source(data, session_id)
+  let (r, d) = match session_id {
+    None => (load(reference), load(device))
+    Some(id) =>
+      (
+        session_rows(reference, id, models, evidence=true),
+        session_rows(device, id, models, evidence=true),
+      )
+  }
+  let training = match (options.training, session_id) {
+    (Some((a, b)), None) => Some((load(a), load(b)))
+    (Some((a, b)), Some(id)) =>
+      Some((session_rows(a, id, models), session_rows(b, id, models)))
+    (None, _) => None
   }
   let events = match (options.event_path, session_id) {
     (None, _) => d
-    (Some(path), Some(id)) => load_sessions(path).events(id)
+    (Some(path), Some(id)) => session_rows(path, id, models)
     (Some(path), None) => @clock.read_device_log(read_text(path), source=path)
   }
   if options.event_path is Some(_) && !events.any(e => e.pulse_id.is_empty()) {
@@ -85,7 +105,7 @@ fn inspect_report(
     )
   }
   if previous is Some(path) {
-    let old = select_source(read_json(path, limit_mib=64), session_id)
+    let (old, _) = select_source(read_json(path, limit_mib=64), session_id)
     let comparison = @clock.diff_models(
       old,
       source,

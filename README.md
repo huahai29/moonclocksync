@@ -38,7 +38,7 @@ moon run --target js cmd/main -- apply examples/nominal-model.json examples/meas
 | `diff` | 新时间比旧时间早 4 ms，`newly_passed` 为 1。退出码取决于新模型的整体验收。 |
 | `apply --strict` | 逐行验证 [3 条新数据](examples/measurements.csv)，通过后才写出 `checked.csv`。换用 `examples/device.csv` 会返回 4，因为 60 s 和 70 s 的两行位于 40 s 的标记缺口内，无法保证 1 ms 精度。 |
 
-`--events` 指定需要验收的普通事件，默认从验收设备文件取。`apply --strict` 检查所有要转换的行，包括带脉冲 ID 的行。独立性需要使用者核实。提供 `--training` 时，工具可发现复用编号、时间或原始时钟跳变。只有保存的模型时，报告明确标记 `training_checked: false`。多会话报告可用 `audit` 整体验收，用 `--session ID` 选择单段解释或对比。
+`--events` 指定需要验收的普通事件，默认从验收设备文件取。`apply --strict` 检查所有要转换的行，包括带脉冲 ID 的行。独立性需要使用者核实。提供 `--training` 时，工具可发现复用编号、时间或原始时钟跳变。只有保存的模型时，报告明确标记 `training_checked: false`。如果完整报告已记录训练复用或合并时序冲突，须补上原始训练日志复核。多会话报告可用 `audit` 整体验收，用 `--session ID` 选择单段解释或对比。
 
 ## 设备重启与脉冲歧义
 

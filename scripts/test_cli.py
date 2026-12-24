@@ -229,6 +229,59 @@ class CliTest(unittest.TestCase):
         self.run_cli("explain", path, ref, dev, *flags, "--event", "1", status=2)
         self.run_cli("explain", path, ref, dev, *flags, "--session", "missing", "--event", "1", status=2)
 
+    def test_strict_blocks_jumps_even_when_the_audit_limit_is_more_permissive(self):
+        cols = ["pulse_id", "device_time_s"]
+        r = self.emit("r.csv", cols, [(f"T{i}", i) for i in range(20)])
+        d = self.emit("d.csv", cols, [(f"T{i}", 5.005 if i == 5 else i) for i in range(20)])
+        marks = self.emit("m.csv", cols, [(f"c{i}", i + .5) for i in range(3)])
+        out = self.work / "timeline.csv"
+        res = self.json_cli("align", r, d, out, "--strict", "--evidence", marks, marks,
+                            "--max-error-ms", "10", "--portable-output", status=4)
+        self.assertEqual(res["continuity"]["breaks"], 2)
+        self.assertIn("reported_training_discontinuity", res["audit"]["reasons"])
+        self.assertFalse(out.exists())
+        saved = self.work / "reported.json"
+        saved.write_text(json.dumps(res), encoding="utf-8")
+        checked = self.json_cli("audit", saved, marks, marks, "--independent", "--max-error-ms", "10",
+                                "--training", r, d, status=4)
+        self.assertEqual(checked["reasons"], res["audit"]["reasons"])
+
+    def test_selected_sessions_reject_unknown_rows_and_treat_missing_evidence_as_insufficient(self):
+        model = {"device_origin_s": 0, "reference_origin_s": 0, "rate": 1}
+        report = {"sessions": [{"session_id": s, "calibration": {"model": model}} for s in ("a", "b")]}
+        path = self.work / "sessions.json"
+        path.write_text(json.dumps(report), encoding="utf-8")
+        cols = ["session_id", "pulse_id", "device_time_s"]
+        rows = [("a", i, i) for i in range(3)]
+        data = self.emit("m.csv", cols, rows)
+        flags = ["audit", path, data, data, "--independent", "--max-error-ms", "1"]
+        self.assertEqual(self.json_cli(*flags, "--session", "b", status=4)["support"]["shared"], 0)
+        self.emit("m.csv", cols, rows + [("other", "o", 2)])
+        self.run_cli(*flags, "--session", "a", status=2)
+        self.run_cli(*flags, status=2)
+
+    def test_audit_and_diff_at_the_full_csv_row_limit(self):
+        n = 100_000
+        rows = self.emit("markers.csv", ["pulse_id", "device_time_s"], ((f"p{i}", i) for i in range(n)))
+        readings = self.emit("readings.csv", ["device_time_s", "event"], ((i + .25, "v") for i in range(n)))
+        new = self.work / "new.json"
+        old = self.work / "old.json"
+        for path, offset in ((new, 0), (old, 1/256)):
+            path.write_text(json.dumps({"device_origin_s": 0, "reference_origin_s": offset, "rate": 1}))
+        args = [new, rows, rows, "--events", readings, "--max-error-ms", 1, "--independent",
+                "--max-rate-ppm", 50, "--min-shared", n]
+        detail = self.json_cli("explain", *args, "--event", n)
+        self.assertEqual(detail["audit"]["events"]["passed"], n)
+        self.assertEqual(detail["event"]["left"]["pulse_id"], "p99999")
+        self.assertEqual(detail["event"]["position"], "after")
+        self.assertAlmostEqual(detail["event"]["bounds"]["worst_error_ms"], .0125)
+        change = self.json_cli("diff", old, *args)
+        self.assertEqual(change["events_compared"], n)
+        self.assertEqual(change["newly_passed"], n)
+        self.assertEqual(change["max_abs_shift_ms"], 3.90625)
+        self.assertEqual(len(change["changes"]), 100)
+        self.assertTrue(change["truncated"])
+
     def test_saved_audit_can_recheck_training_against_the_requested_rate(self):
         model = self.work / "model.json"
         model.write_text('{"device_origin_s":0,"reference_origin_s":0,"rate":1}', encoding="ascii")

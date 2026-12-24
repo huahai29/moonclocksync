@@ -53,22 +53,11 @@ pub fn diff_models(
   guard max_changes >= 0 && max_changes <= 100000 else {
     raise InvalidInput("max_changes", "Expected an integer from 0 to 100000")
   }
-  let left = previous.audit(
-    reference,
-    device,
-    events,
-    policy,
-    session_id?,
-    training?,
-  )
-  let right = current.audit(
-    reference,
-    device,
-    events,
-    policy,
-    session_id?,
-    training?,
-  )
+  fn evaluate(source : AuditSource) -> AuditedEvents raise ClockError {
+    source.audit(reference, device, events, policy, session_id?, training?)
+  }
+  let left = evaluate(previous)
+  let right = evaluate(current)
   guard !left.events.is_empty() else {
     raise InvalidInput(
       "events", "A model comparison requires at least one ordinary event",
