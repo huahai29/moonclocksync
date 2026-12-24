@@ -22,10 +22,16 @@ fn example() -> Json raise {
   )
   let first = audited.explain(1)
   let middle = audited.explain(2)
+  let guide = audited.guidance(2)
+  let plan = @clock.plan_sync(7200, 50, 1, anchor_error_ms=0.05)
+  assert_eq(plan.recommended.unwrap().markers, 191)
+  assert_eq(guide.max_distance_s, Some(20.0))
   assert_eq(first.status, Passed)
   assert_eq(middle.status, Insufficient)
   {
     "version": Json(@clock.version()),
+    "guidance": Json(guide),
+    "markers": Json(plan.recommended.unwrap().markers),
     "near": Json(first.status),
     "gap": Json(middle.status),
     "worst_ms": Json(middle.bounds.unwrap().worst_error_ms),

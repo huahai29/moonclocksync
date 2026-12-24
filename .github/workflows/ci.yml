@@ -57,6 +57,7 @@ jobs:
           moon run examples/audit --target wasm-gc
           mkdir -p artifacts
           moon run --target wasm-gc tests/acceptance > artifacts/acceptance.json
+          moon run --target wasm-gc tests/reference > artifacts/reference.json
           python tests/package_smoke.py
       - name: Coverage budget, docs, oracle, CLI, and consistency manifest
         shell: bash

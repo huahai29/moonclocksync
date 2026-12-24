@@ -40,6 +40,39 @@ class CliTest(unittest.TestCase):
             writer.writerows(rows)
         return path
 
+    def test_design_loss_and_guidance(self):
+        args = ["plan", "--anchor-error-ms", "0.05", "7200", "--max-rate-ppm", "50", "--max-error-ms", "1"]
+        normal = self.json_cli(*args)
+        self.assertEqual(normal["recommended"]["markers"], 191)
+        candidate = self.json_cli(*args, "--markers", "191", "--max-consecutive-losses", "1", status=3)
+        self.assertFalse(candidate["candidate"]["within_budget"])
+        self.assertEqual(candidate["recommended"]["markers"], 380)
+        blocked = self.json_cli(*args, "--model-margin-ms", "1", status=3)
+        self.assertEqual(blocked["reason"], "fixed_error_exceeds_limit")
+        self.assertIsNone(blocked.get("recommended"))
+        for bad in (["--min-shared", "0"], ["--markers", "0.5"], ["--markers", "3.99999999999999999"], ["--markers", "100001"],
+                    ["--max-rate-ppm", "25"], ["--independent"], ["--unknown", "1"],
+                    ["--markers"], ["--max-consecutive-losses", "-1"]):
+            self.run_cli(*args, *bad, status=2)
+        self.run_cli("plan", "1", "--max-rate-ppm", "0", status=2)
+        self.run_cli("plan", "1e12", "--max-rate-ppm", "1e-900", "--max-error-ms", "0", status=2)
+        self.json_cli("plan", "1", "--max-rate-ppm", "0.0e-7", "--max-error-ms", "0", "--markers", "4")
+        model = self.work / "model.json"
+        model.write_text('{"device_origin_s":0,"reference_origin_s":0,"rate":1}', encoding="utf8")
+        def explain(times, status):
+            markers = self.emit("check.csv", ["pulse_id", "device_time_s"],
+                                [(f"id{t}", t) for t in times])
+            events = self.emit("events.csv", ["device_time_s", "event"], [(51, "gap")])
+            return self.json_cli("explain", model, markers, markers, "--events", events, "--event", "1",
+                                 "--independent", "--max-error-ms", "1", "--max-rate-ppm", "50", status=status)
+        missing = explain([0, 1, 2, 100], 4)
+        self.assertEqual(missing["guidance"]["action"], "seek_independent_marker")
+        self.assertEqual(missing["guidance"]["max_distance_s"], 20)
+        self.assertEqual(missing["audit"]["status"], "insufficient")
+        fixed = explain([0, 1, 2, 31, 100], 0)
+        self.assertEqual(fixed["guidance"]["action"], "event_within_limit")
+        self.assertEqual(fixed["event"]["bounds"]["worst_error_ms"], 1)
+
     def test_strict_checks_distinguish_missing_support_and_measured_failure(self):
         model = self.work / "identity.json"
         model.write_text('{"device_origin_s":0,"reference_origin_s":0,"rate":1}', encoding="utf-8")

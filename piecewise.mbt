@@ -73,6 +73,28 @@ fn fit_piecewise(
   let window_count = (count / min_window_pulses).min(
     options.window_count.unwrap_or((count / 512).max(12).min(24)),
   )
+  let base = fit_grid(inliers, baseline, window_count, options)
+  if options.window_count is Some(_) ||
+    window_count * 2 > count / min_window_pulses ||
+    !drift_underfit(inliers, base, options.outlier_floor_ms / 1000.0) {
+    return base
+  }
+  // Refinement is optional. Numeric or monotonicity failures in a trial
+  // must not invalidate the already checked coarse model.
+  refine_drift(inliers, baseline, base, window_count, options) catch {
+    CalibrationError(_) | InvalidInput(_, _) => base
+  }
+}
+
+///|
+fn fit_grid(
+  inliers : Array[Pair],
+  baseline : ClockModel,
+  window_count : Int32,
+  options : CalibrationOptions,
+) -> ClockModel raise ClockError {
+  let span = inliers[inliers.length() - 1].device_s - inliers[0].device_s
+  let min_window_pulses = options.min_window_pulses
   let windows = supported_windows(
     inliers, span, window_count, min_window_pulses,
   )

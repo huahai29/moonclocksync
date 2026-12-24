@@ -14,6 +14,7 @@ pub extend EvidenceAnchor with ToJson::{to_json}
 pub struct ErrorBounds {
   earliest_s : Double
   latest_s : Double
+  minimax_error_ms : Double
   best_error_ms : Double
   worst_error_ms : Double
 }
@@ -154,6 +155,7 @@ fn EvidenceEnvelope::bound(
   let bounds : ErrorBounds = {
     earliest_s: u.display(base + feasible.lower, 1000000, upper=false),
     latest_s: u.display(base + feasible.upper, 1000000, upper=true),
+    minimax_error_ms: u.display(hi - lo, 2000, upper=true),
     best_error_ms: u.display(best, 1000, upper=false),
     worst_error_ms: u.display(worst, 1000, upper=true),
   }

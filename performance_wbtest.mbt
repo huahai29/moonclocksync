@@ -15,7 +15,7 @@ test "performance guard 16000-pulse auto calibration, verify, and CSV export" {
   let cal = calibrate_auto(reference, device)
   assert_eq(cal.matched_pulses, count)
   assert_eq(cal.rejected_ids, ["p7777"])
-  // Default adaptive window count caps at 24 for long recordings.
+  // Smooth drift below the refinement trigger keeps the 24-knot base grid.
   assert_eq(cal.model.correction_knots.length(), 24)
   assert_eq(
     cal.auto_selection.map(selection => selection.selected_model),

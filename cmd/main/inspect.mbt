@@ -126,7 +126,11 @@ fn inspect_report(
     }
     let event = checked.explain(number)
     ignore(gate_passed(checked.report.status))
-    return { "event": Json(event), "audit": Json(checked.report) }
+    return {
+      "event": Json(event),
+      "audit": Json(checked.report),
+      "guidance": Json(checked.guidance(number)),
+    }
   }
   ignore(gate_passed(checked.report.status))
   Json(checked.report)

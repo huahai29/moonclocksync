@@ -1,6 +1,8 @@
 ///|
 let usage : String =
   #|MoonClockSync
+  #|  plan DURATION_S --max-error-ms E --max-rate-ppm P [--anchor-error-ms J] [--model-margin-ms M]
+  #|    [--max-consecutive-losses K] [--min-shared N] [--markers N]
   #|  align REFERENCE.csv DEVICE.csv NEW_TIMELINE.csv [--piecewise|--auto]
   #|  align-sessions REFERENCE.csv DEVICE.csv NEW_TIMELINE.csv [--piecewise|--auto]
   #|  verify REFERENCE.csv DEVICE.csv
@@ -46,6 +48,17 @@ fn parse_number(
   }
   guard number.is_finite() else {
     raise @clock.InvalidInput(field, "Expected a finite number")
+  }
+  // Underflow of a positive rate or measurement error would weaken a gate.
+  if number == 0.0 {
+    for c in value {
+      if c == 'e' || c == 'E' {
+        break
+      }
+      if c >= '1' && c <= '9' {
+        raise @clock.InvalidInput(field, "Nonzero number underflowed to zero")
+      }
+    }
   }
   number
 }
