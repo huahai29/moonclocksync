@@ -31,6 +31,8 @@ pub fn match_edges(EdgeTrace, EdgeTrace, Array[PulseAnchor], Double) -> EdgeMatc
 
 pub fn match_edges_configured(EdgeTrace, EdgeTrace, Array[PulseAnchor], Double, EdgeMatchingOptions) -> EdgeMatch raise ClockError
 
+pub fn plan_sync(Double, Double, Double, anchor_error_ms? : Double, model_margin_ms? : Double, max_consecutive_losses? : Int32, min_shared? : Int32, markers? : Int32) -> SyncPlan raise ClockError
+
 pub fn probe_edges(EdgeTrace, EdgeTrace, Double, min_shared? : Int32, anchor_error_ms? : Double, required? : Array[PulseAnchor]) -> PairingSearch raise ClockError
 
 pub fn provenance_json() -> @json.Json
@@ -138,6 +140,7 @@ pub struct AuditedEvents {
   events : Array[EventAssessment]
 }
 pub fn AuditedEvents::explain(Self, Int32) -> EventAssessment raise ClockError
+pub fn AuditedEvents::guidance(Self, Int32) -> EventGuidance raise ClockError
 
 #derive(@json.ToJson)
 pub struct Calibration {
@@ -293,6 +296,7 @@ pub fn EdgeTrace::from_pulse_times(Array[Double]) -> Self raise ClockError
 pub struct ErrorBounds {
   earliest_s : Double
   latest_s : Double
+  minimax_error_ms : Double
   best_error_ms : Double
   worst_error_ms : Double
 }
@@ -347,6 +351,17 @@ pub struct EventChange {
 pub fn EventChange::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
+pub struct EventGuidance {
+  action : String
+  target_device_s : Double?
+  search_from_s : Double?
+  search_to_s : Double?
+  max_distance_s : Double?
+  max_offset_mismatch_at_target_ms : Double?
+}
+pub fn EventGuidance::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
 pub struct EventSummary {
   total : Int32
   passed : Int32
@@ -382,6 +397,19 @@ pub struct Holdout {
   piecewise_unavailable : String?
 }
 pub fn Holdout::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct MarkerGrid {
+  markers : Int32
+  min_retained : Int32
+  period_floor_s : Double
+  period_upper_s : Double
+  worst_gap_upper_s : Double
+  worst_error_ms : Double
+  within_budget : Bool
+  enough_markers : Bool
+}
+pub fn MarkerGrid::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
 pub struct ModelCheck {
@@ -496,6 +524,23 @@ pub struct SessionReport {
   status : AuditStatus?
 }
 pub fn SessionReport::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct SyncPlan {
+  duration_s : Double
+  max_rate_ppm : Double
+  max_error_ms : Double
+  anchor_error_ms : Double
+  model_margin_ms : Double
+  max_consecutive_losses : Int32
+  min_shared : Int32
+  protected_endpoints : Bool
+  max_gap_s : Double?
+  reason : String
+  recommended : MarkerGrid?
+  candidate : MarkerGrid?
+}
+pub fn SyncPlan::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
 pub struct Verification {

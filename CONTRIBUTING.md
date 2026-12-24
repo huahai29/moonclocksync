@@ -25,6 +25,7 @@ moon test --target native -p huahai29/moonclocksync
 moon run examples/library --target wasm-gc
 moon run examples/audit --target wasm-gc
 moon run --target wasm-gc tests/acceptance
+moon run --target wasm-gc tests/reference
 python tests/package_smoke.py
 node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs
 node scripts/coverage.mjs

@@ -279,6 +279,59 @@ def verify_piecewise_and_holdouts(work: Path) -> None:
         assert_close(fold["offset_and_drift"]["max_ms"], lin_max, 1e-9, f"{name}.offset_and_drift.max_ms")
 
 
+def verify_drift(work: Path) -> None:
+    # Smooth cyclic drift over a quadratic trend. Only integer seconds train
+    # the model. The 1199 event timestamps below have independent exact truth.
+    def clock(t: Fraction) -> Fraction:
+        h = t // 120
+        u = t / 120 - h
+        wave = (-1) ** h * (u * u * (3 - 2 * u) - Fraction(1, 2))
+        return 18 + t * Fraction("1.00004") + t * t / 20_000_000 + wave * Fraction("0.006")
+
+    probes = [Fraction(2 * i + 1, 2) for i in range(1199)]
+    pairs = [(str(i), Fraction(i), Fraction(str(float(clock(Fraction(i)))))) for i in range(1200)]
+    ref = write_csv(work / "drift-r.csv", ["pulse_id", "device_time_s"],
+                    [(pid, float(r)) for pid, _, r in pairs])
+    dev = write_csv(work / "drift-d.csv", ["pulse_id", "device_time_s", "event"],
+                    [(pid, int(t), "") for pid, t, _ in pairs] +
+                    [("", float(t), "probe") for t in probes])
+    cfg = work / "drift-fixed.json"
+    cfg.write_text('{"window_count":12}', encoding="ascii")
+    x0, y0, rate = exact_ols(pairs)
+    p95 = []
+    gap_scores = []
+    for count, flags in [(12, ["--config", cfg]), (96, [])]:
+        out = work / f"drift-{count}.csv"
+        report = json.loads(run_cli("align", ref, dev, out, "--auto", *flags))
+        selection = report["auto_selection"]
+        assert selection["selected_model"] == "piecewise" and not report["rejected_ids"]
+        gap_scores.append(selection["validation"]["middle_fifth"]["piecewise"])
+
+        # Reconstruct every knot from the raw pulses, independently of CLI output.
+        bins: list[list[tuple[Fraction, Fraction]]] = [[] for _ in range(count)]
+        for _, t, r in pairs:
+            idx = min(count - 1, t * count // 1199)
+            bins[idx].append((t, r - y0 - (t - x0) * rate))
+        knots = report["model"]["correction_knots"]
+        for i, (bucket, knot) in enumerate(zip(bins, knots, strict=True)):
+            assert len(bucket) >= 8
+            t = median_exact([t for t, _ in bucket])
+            c = median_exact([c for _, c in bucket])
+            assert_close(knot["device_time_s"], float(t), 1e-12, f"drift knot {i} time")
+            assert_close(knot["correction_s"], float(c), 1e-10, f"drift knot {i} residual")
+
+        with out.open(encoding="utf-8", newline="") as handle:
+            events = [row for row in csv.DictReader(handle) if row["event"] == "probe"]
+        errors = []
+        for t, row in zip(probes, events, strict=True):
+            assert Fraction(row["device_time_s"]) == t
+            errors.append(abs(Fraction(row["aligned_time_s"]) - clock(t)) * 1000)
+        p95.append(exact_summary(errors)[1])
+    assert p95[0] > 1.9 and p95[1] < 0.05, p95
+    # The gap leaves entire fine bins unsupported. Keep the original fold.
+    assert gap_scores[0] == gap_scores[1] and gap_scores[0]["p95_ms"] > 3.0
+
+
 def verify_uneven_windows(work: Path) -> None:
     # The 6-bin upper bound yields [7, 7, 7, 7, 7, 13]. Five bins can all
     # participate. Compute membership from exact rational timestamps.
@@ -377,11 +430,13 @@ def verify_exact_event_bounds(work: Path) -> None:
             ("latest_s", Fraction(x) + high, True),
             ("worst_error_ms", 1000*max(-low, high), True),
             ("best_error_ms", 1000*max(low, -high, 0), False),
+            ("minimax_error_ms", 500*(high - low), True),
         ]
         for field, exact, up in exact_values:
             actual = float(bound[field])
             gap = (Fraction(actual)-exact) * (1 if up else -1)
-            assert 0 <= gap <= 2*Fraction(math.ulp(actual)), (field, actual, exact)
+            neighbor = math.nextafter(actual, -math.inf if up else math.inf)
+            assert 0 <= gap < abs(Fraction(actual)-neighbor), (field, actual, exact)
 
 
 def verify_saved_comparison(work: Path) -> None:
@@ -493,20 +548,61 @@ def verify_sessions_and_continuity(work: Path) -> None:
         assert result["reasons"] == (["long_gap"] if sign < 0 else ["short_span"])
 
 
+def verify_plan() -> None:
+    def tight(value, exact, up):
+        value = float(value)
+        neighbor = math.nextafter(value, -math.inf if up else math.inf)
+        gap = (Fraction(value) - exact) * (1 if up else -1)
+        assert 0 <= gap < abs(Fraction(value) - neighbor), (value, exact)
+
+    # Enumerate grid sizes independently of the closed-form implementation.
+    for seconds, rate, jitter, margin, limit, losses, retained in [
+        (7200, 50, .05, 0, 1, 0, 3), (7200, 50, .05, 0, 1, 1, 3),
+        (100, 0, .25, .25, .5, 3, 8), (10, 600, 0, 0, 1, 0, 2),
+        (80, 50, 0, 0, 1, 0, 2), (math.nextafter(80., math.inf), 50, 0, 0, 1, 0, 2),
+        (12.53, 324.125, .0721, .1, .23, 2, 3),
+    ]:
+        result = json.loads(run_cli("plan", seconds, "--max-rate-ppm", rate,
+                                    "--max-error-ms", limit, "--min-shared", retained,
+                                    "--max-consecutive-losses", losses,
+                                    "--anchor-error-ms", jitter, "--model-margin-ms", margin))
+        req = Fraction(jitter) + Fraction(margin)
+        available = Fraction(limit) - req
+        cap = min(Fraction(seconds), 2000*available/Fraction(rate)) if rate else Fraction(seconds)
+        tight(result["max_gap_s"], cap, False)
+        for n in range(1, 100000):
+            period = Fraction(seconds)/n
+            gap = period*min(n, losses+1)
+            minimum = 1 + math.ceil(Fraction(n, losses+1))
+            error = req + gap*Fraction(rate)/2000
+            if minimum >= retained and error <= Fraction(limit):
+                break
+        else:
+            raise AssertionError("fixture outside supported grid")
+        grid = result["recommended"]
+        assert grid["markers"] == n+1 and grid["min_retained"] == minimum
+        tight(grid["period_floor_s"], period, False)
+        tight(grid["period_upper_s"], period, True)
+        tight(grid["worst_gap_upper_s"], gap, True)
+        tight(grid["worst_error_ms"], error, True)
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="moonclocksync-oracle-") as temp_dir:
         work = Path(temp_dir)
         verify_examples_and_epoch(work)
         verify_outlier_screening(work)
         verify_piecewise_and_holdouts(work)
+        verify_drift(work)
         verify_uneven_windows(work)
         verify_edge_matching(work)
         verify_strict_support(work)
         verify_exact_event_bounds(work)
+        verify_plan()
         verify_saved_comparison(work)
         verify_phase_and_search(work)
         verify_sessions_and_continuity(work)
-    print("Oracle checks passed: examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, saved-model differences, phase search, sessions and continuity.")
+    print("Oracle checks passed: examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, marker grids, cyclic drift, saved-model differences, phase search, sessions and continuity.")
 
 
 if __name__ == "__main__":

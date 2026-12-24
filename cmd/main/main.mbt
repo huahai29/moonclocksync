@@ -204,6 +204,18 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
     _ => ()
   }
   let command = args[0]
+  if command == "plan" {
+    let plan = parse_plan(args[1:])
+    if plan.recommended is None ||
+      (
+        plan.candidate is Some(grid) &&
+        (!grid.within_budget || !grid.enough_markers)
+      ) {
+      set_exit_code(3)
+    }
+    println(with_generator(Json(plan)).stringify(indent=2))
+    return
+  }
   let options = parse_options(command, args[1:])
   let report : Json = match (command, options.paths) {
     ("align", [reference, device, output]) =>

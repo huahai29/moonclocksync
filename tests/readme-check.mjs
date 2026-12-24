@@ -62,6 +62,12 @@ function runExpecting(status, ...args) {
 function checkQuickStartCommands() {
   const work = mkdtempSync(join(tmpdir(), 'moonclocksync-readme-'));
   try {
+    const design = ['plan', '7200', '--max-rate-ppm', '50', '--max-error-ms', '1', '--anchor-error-ms', '0.05'];
+    const plan = JSON.parse(runCli(...design));
+    assert.equal(plan.recommended.markers, 191);
+    const loss = JSON.parse(runExpecting(3, ...design, '--max-consecutive-losses', '1', '--markers', '191'));
+    assert.equal(loss.recommended.markers, 380);
+    assert.equal(loss.candidate.within_budget, false);
     const timeline = join(work, 'timeline.csv');
     const aligned = JSON.parse(runCli('align', 'examples/reference.csv', 'examples/device.csv', timeline));
     assert.equal(aligned.matched_pulses, 10);
@@ -155,4 +161,4 @@ for (const file of markdownFiles) {
 }
 const optionCount = checkOptionsDocumented();
 checkQuickStartCommands();
-console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 14 CLI flows.`);
+console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 16 CLI flows.`);

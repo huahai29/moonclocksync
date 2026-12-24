@@ -1,4 +1,14 @@
 ///|
+fn adjacent_float(x : Double, up : Bool) -> Double {
+  if x == 0.0 {
+    let least = 1UL.reinterpret_as_double()
+    return if up { least } else { -least }
+  }
+  let raw = x.reinterpret_as_uint64()
+  (if (x > 0.0) == up { raw + 1UL } else { raw - 1UL }).reinterpret_as_double()
+}
+
+///|
 fn gap_policy() -> AuditPolicy {
   { ..AuditPolicy::new(1.0, independent=true), max_rate_ppm: Some(50.0), }
 }

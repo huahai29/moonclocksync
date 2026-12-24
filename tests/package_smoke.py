@@ -29,6 +29,7 @@ def main():
                 assert ".." not in parts and parts[0] not in {"_build", ".git", "tests", "scripts", "artifacts"}
                 assert package.read(name) == (ROOT / name).read_bytes(), name
             assert {"moon.mod", "moon.pkg", "README.md", "LICENSE", "pkg.generated.mbti"} <= set(names)
+            assert {"planning.mbt", "drift.mbt", "cmd/main/plan.mbt", "examples/audit/main.mbt"} <= set(names)
             package.extractall(library)
         consumer.mkdir()
         for filename in ("main.mbt", "moon.pkg"):
@@ -44,6 +45,7 @@ def main():
                 raise RuntimeError(completed.stderr)
             data = json.loads(completed.stdout)
             assert data["version"] == version and data["near"] == "passed"
+            assert data["markers"] == 191 and data["guidance"]["max_distance_s"] == 20
             assert data["gap"] == data["overall"] == "insufficient"
             assert abs(data["worst_ms"] - 2.45) < 1e-12, data
             print(f"Fresh {target} consumer of {archive.name} passed ({len(names)} entries)")

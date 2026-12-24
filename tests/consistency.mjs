@@ -265,7 +265,7 @@ function collect() {
       },
     });
 
-    // 7–11. One shared evidence set, a 4 ms offset error, an ambiguous
+    // 7–12. A lossy marker grid, one shared evidence set, a 4 ms offset error, an ambiguous
     // pairing search and two sessions reusing the same device times.
     function record(name, raw, metrics, csvPath) {
       const value = JSON.parse(raw);
@@ -291,6 +291,9 @@ function collect() {
     ];
     record('examples-audit', runCli('audit', exModel, ...evidence),
       v => ({ status: v.status, passed: v.events.passed }));
+    record('examples-plan', runCli('plan', '7200', '--max-error-ms', '1', '--max-rate-ppm', '50',
+      '--anchor-error-ms', '0.05', '--max-consecutive-losses', '1', '--markers', '380'),
+      v => ({ markers: v.recommended.markers, error: v.candidate.worst_error_ms }));
     record('examples-explain', runCli('explain', exModel, ...evidence, '--event', '1'),
       v => ({ position: v.event.position, worst_ms: v.event.bounds.worst_error_ms }));
     record('examples-diff', runCli('diff', 'examples/shifted-model.json', exModel, ...evidence),

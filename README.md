@@ -2,11 +2,29 @@
 
 [![CI](https://github.com/huahai29/moonclocksync/actions/workflows/ci.yml/badge.svg)](https://github.com/huahai29/moonclocksync/actions/workflows/ci.yml)
 
-MoonClockSync 用于在测试结束后离线对齐两台设备的日志。以控制器日志为基准，把另一台设备的时间戳映射到同一条时间轴，就能对照查看控制命令和实测响应。
+MoonClockSync 可以在采集前规划同步标记，在采集后离线对齐两台设备的日志，逐条判断事件能否达到指定精度。以控制器日志为基准，把另一台设备的时间戳映射到同一条时间轴，就能对照查看控制命令和实测响应。
 
 时钟校准、同步脉冲匹配、CSV 处理和误差验证均由 MoonBit 实现。命令行工具使用 JavaScript 编译目标，并通过 Node.js 读写文件。工具可离线运行，无需安装第三方依赖包。
 
-文档导航：[接口契约与阈值](docs/接口契约.md) · [CLI 安全交付](docs/CLI安全交付.md) · [0.9.0 验收](docs/0.9.0验收.md) · [验证记录](docs/验证记录.md) · [更新记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md)
+文档导航：[接口契约与阈值](docs/接口契约.md) · [CLI 安全交付](docs/CLI安全交付.md) · [0.10.0 验收](docs/0.10.0验收.md) · [验证记录](docs/验证记录.md) · [更新记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md)
+
+## 采集前要打多少个同步标记
+
+假设录制 2 小时、相对速率偏差不超过 50 ppm、独立标记误差不超过 0.05 ms，目标是 1 ms。先按首尾标记可靠、采用最近标记偏移估计时间的条件规划。
+
+```sh
+moon run --target js cmd/main -- plan 7200 --max-rate-ppm 50 --max-error-ms 1 --anchor-error-ms 0.05
+moon run --target js cmd/main -- plan 7200 --max-rate-ppm 50 --max-error-ms 1 --anchor-error-ms 0.05 --max-consecutive-losses 1 --markers 191
+```
+
+| 条件 | 推荐等距标记数（含首尾） | 理想周期约值 | 推荐方案最坏误差上界 |
+| --- | ---: | ---: | ---: |
+| 全部保留 | 191 | 37.895 s | 0.99737 ms |
+| 允许连续丢失 1 个内部标记 | 380 | 18.997 s | 0.99987 ms |
+
+第二条命令会返回 **3**。给定的 191 点方案在丢失一个内部标记时不再达标，报告仍会给出 380 点的推荐方案。表中周期仅供阅读，设置设备时要看 `period_floor_s` 并按硬件刻度向下取整，保留终点。
+
+若使用拟合模型，需用 `--model-margin-ms` 为事件的预测偏移与最近留存标记实测偏移之差预留预算。无法提前保证这一项时，规划结果只用于设计间距。实际使用必须核对独立标记、时钟连续性和模型误差。详见[规划假设、计算与边界](docs/接口契约.md#9-采集前的等距标记规划)。
 
 ## 严格验收
 
@@ -40,6 +58,12 @@ moon run --target js cmd/main -- apply examples/nominal-model.json examples/meas
 
 `--events` 指定需要验收的普通事件，默认从验收设备文件取。`apply --strict` 检查所有要转换的行，包括带脉冲 ID 的行。独立性需要使用者核实。提供 `--training` 时，工具可发现复用编号、时间或原始时钟跳变。只有保存的模型时，报告明确标记 `training_checked: false`。如果完整报告已记录训练复用或合并时序冲突，须补上原始训练日志复核。多会话报告可用 `audit` 整体验收，用 `--session ID` 选择单段解释或对比。
 
+### 出现证据不足时如何处理
+
+`explain` 的 `guidance.action` 提示下一步。若建议补采，先查看 `search_from_s` 和 `search_to_s`。例如设备在第 2 秒和第 100 秒有精确标记，目标事件在第 51 秒，速率上限为 50 ppm，当前模型和标记偏移均为零。此时最坏误差为 2.45 ms，`minimax_error_ms` 也为 2.45 ms，调整当前预测无法缩小证据缺口。要达到 1 ms，可查找第 31 至 71 秒内偏移相同的独立标记。
+
+偏移不同时，允许距离会缩短。补上实测记录后须重新验收。缺失的历史标记不能靠拟合值补造。[示例代码](examples/audit/main.mbt) · [补采计算](docs/接口契约.md#10-事件可达误差和补采建议)
+
 ## 设备重启与脉冲歧义
 
 同一台设备重启后可能再次读到相同的时间。两份 CSV 给每条记录填写 `session_id`，在每段内分别用至少三个共有脉冲拟合，所有段使用同一参考时基。下面两次 `1.25 s` 分别对齐到 `1.25 s` 和 `119.25 s`。
@@ -55,7 +79,7 @@ moon run --target js cmd/main -- probe-edges examples/edge-reference.csv example
 
 | 语言 | 在项目中做什么 |
 | --- | --- |
-| MoonBit | 全部时钟校准、异常筛选、分段插值/反演、留出验证、模型验收、无编号脉冲配对与 CSV 状态机 |
+| MoonBit | 同步规划、独立图求解器、全部时钟校准、异常筛选、分段插值/反演、留出验证、模型验收、无编号脉冲配对与 CSV 状态机 |
 | JavaScript | 命令行文件读写与独占发布（`cmd/main`），以及工具链、覆盖率与跨平台一致性校验脚本 |
 | Python | 仅用于 CLI 集成测试、发布包检查、独立高精数值对照与可选 IBL 公开数据下载，不参与运行时计算 |
 
@@ -108,7 +132,7 @@ moon run --target js cmd/main -- check-model training.json examples/check-refere
 moon run --target js cmd/main -- align reference.csv device.csv timeline.csv --piecewise
 ```
 
-分段校准根据有效脉冲数选择等时窗口数。默认上限一般为 12 个，长日志最多可用 24 个。每窗默认至少需要 8 个有效脉冲。采样不均匀时，如果合格窗口少于 3 个，工具会逐步减少窗口数并重新分箱，直到获得至少 3 个节点或确认数据不足。每个节点采用窗内设备时间和残差各自的中位数。模型在校正后的节点之间插值，两端默认沿用全局时钟速率。
+分段校准根据有效脉冲数选择等时窗口数。基础上限为 12 至 24 个。仅当残差呈平滑欠拟合、候选窗全部有支撑，且内部留出与完整训练两次比较都将 P95 降低至少 10%、中位数和最大值均不升高时，默认配置才逐步增加到最多 96 窗。显式指定窗数会关闭这一步。详见[复杂漂移验证](docs/漂移验证.md)。每窗默认至少需要 8 个有效脉冲。采样不均匀时，如果合格窗口少于 3 个，工具会逐步减少窗口数并重新分箱，直到获得至少 3 个节点或确认数据不足。每个节点采用窗内设备时间和残差各自的中位数。模型在校正后的节点之间插值，两端默认沿用全局时钟速率。
 
 ### 自动选择模型
 
@@ -185,6 +209,7 @@ moon test --target native -p huahai29/moonclocksync
 moon run examples/library --target wasm-gc
 moon run examples/audit --target wasm-gc
 moon run --target wasm-gc tests/acceptance
+moon run --target wasm-gc tests/reference
 python tests/package_smoke.py
 node scripts/coverage.mjs
 node tests/readme-check.mjs
@@ -211,6 +236,17 @@ node tests/consistency.mjs
 连续几个脉冲一起跳变时，工具会用较远的邻居复查局部趋势。只有过半邻居支持新趋势时才更新偏差，最终阈值保持不变。留出验证遇到时间跳变或连续 3 个无效观测时，已验证的外推距离会在该处停止增长，所有留出脉冲仍参与误差统计。
 
 每份文件应使用同一条连续的时间基准。异常点长期占据局部多数时，筛选可能把它们当成正常趋势。设备重启、时钟重置或速率明显改变时，请按连续时段分别校准。超出共有脉冲区间的时间估计属于外推。
+
+## 独立验证与外部数据
+
+```sh
+moon run --target wasm-gc tests/reference
+moon run --target js tests/reference -- --case 8
+```
+
+[独立 MoonBit 求解器](docs/独立验证.md)把时钟约束化为图上的最短路，核对 18,432 个可重放场景、73,728 个事件的可行区间、误差与判定。第二条命令重放曾暴露大时间戳舍入问题的案例。固定故障矩阵与随机检验各自保留。
+
+新增[手机接收机时钟](docs/手机时钟回放.md)与[飞控时间戳](docs/外部时钟回放.md)回放。手机两份日志的 49 个末段时刻均在 1 ms 以内。飞控末段 119 条有 2 条超过 10 ms，整组未通过。它们分别衡量对接收机时间估计和飞控日志时间的预测，不能推断绝对授时精度。
 
 ## 真实数据验收
 

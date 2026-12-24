@@ -76,44 +76,45 @@ fn ClockUnits::spread(
 }
 
 ///|
-fn adjacent_float(x : Double, up : Bool) -> Double {
-  if x == 0.0 {
-    let least = 1UL.reinterpret_as_double()
-    return if up { least } else { -least }
+// Directed rounding of a nonnegative rational. Determine the exponent by
+// integer comparison, then divide at the actual ULP (including subnormals).
+fn clock_ratio(
+  num : @bigint.BigInt,
+  den : @bigint.BigInt,
+  upper~ : Bool = false,
+) -> Double raise ClockError {
+  if num == 0N {
+    return 0.0
   }
-  let raw = x.reinterpret_as_uint64()
-  (if (x > 0.0) == up { raw + 1UL } else { raw - 1UL }).reinterpret_as_double()
+  let exp = num.bit_length() - den.bit_length()
+  let below = num << (-exp).max(0) < den << exp.max(0)
+  let shift = (exp - (if below { 53 } else { 52 })).max(-1074)
+  let a = num << (-shift).max(0)
+  let b = den << shift.max(0)
+  let q = a / b
+  let n = if upper && q * b < a { q + 1N } else { q }
+  let value = @math.scalbn(n.to_double(), shift)
+  guard value.is_finite() else {
+    raise CalibrationError(
+      "Clock bound cannot be represented as a finite number",
+    )
+  }
+  value
 }
 
 ///|
-// Outward rounding for the JSON projection only. First estimate with a
-// normalized mantissa, then compare that actual double to the exact endpoint.
 fn ClockUnits::display(
   self : ClockUnits,
   value : @bigint.BigInt,
   divisor : Int32,
   upper~ : Bool,
 ) -> Double raise ClockError {
-  if value == 0N {
-    return 0.0
+  let denominator = @bigint.BigInt::from_int(divisor) << (2 * self.bits)
+  if value < 0N {
+    -clock_ratio(-value, denominator, upper=!upper)
+  } else {
+    clock_ratio(value, denominator, upper~)
   }
-  let mag = value.abs()
-  let shift = (mag.bit_length() - 62).max(0)
-  let approx = @math.scalbn(
-    (mag >> shift).to_double() / divisor.to_double(),
-    shift - 2 * self.bits,
-  )
-  let mut x = if value < 0N { -approx } else { approx }
-  while x.is_finite() {
-    let bits = (self.bits * 2).max(clock_precision(x))
-    let projected = ticks(x, bits) * @bigint.BigInt::from_int(divisor)
-    let exact = value << (bits - self.bits * 2)
-    if (upper && projected >= exact) || (!upper && projected <= exact) {
-      return x
-    }
-    x = adjacent_float(x, upper)
-  }
-  raise CalibrationError("Event bound cannot be represented as a finite number")
 }
 
 ///|
