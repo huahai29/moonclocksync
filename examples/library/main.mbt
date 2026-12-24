@@ -32,11 +32,20 @@ fn main {
     let calibration = @clock.calibrate_auto(reference, device)
     let aligned = calibration.model.apply(31.07)
     let round_trip = calibration.model.invert(aligned)
+    let check = @clock.check_model(
+      calibration.model,
+      [@clock.Event::new(47.00475, pulse_id="v4")],
+      [@clock.Event::new(35.0, pulse_id="v4")],
+      max_error_ms=1.0,
+    )
     let timeline = @clock.timeline_csv(reference, device, calibration.model)
     println("MoonClockSync \{@clock.version()}")
     println("drift_ppm=\{calibration.drift_ppm}")
     println("aligned_s=\{aligned}")
     println("round_trip_s=\{round_trip}")
+    println(
+      "worst_pulse=\{check.worst_pulse.pulse_id} signed_error_ms=\{check.worst_pulse.signed_error_ms}",
+    )
     println("timeline_chars=\{timeline.length()}")
   } catch {
     @clock.InvalidInput(source, message) => println("\{source}: \{message}")

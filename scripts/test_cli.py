@@ -99,6 +99,43 @@ class CliTest(unittest.TestCase):
         self.run_cli("align", REFERENCE, DEVICE, output, "--portable-output", status=2, env=env)
         self.assertEqual(output.read_bytes(), data)
 
+    def test_check_model_scores_new_pulses_and_distinguishes_failure_from_invalid_input(self):
+        saved = self.work / "model.json"
+        trained = self.run_cli("align", REFERENCE, DEVICE, self.work / "training.csv")
+        saved.write_text(trained.stdout, encoding="utf-8")
+        args = ("check-model", saved, ROOT / "examples/check-reference.csv", ROOT / "examples/check-device.csv")
+        summary = self.json_cli(*args)
+        self.assertEqual(summary["generator"], json.loads(trained.stdout)["generator"])
+        self.assertEqual(summary["matched_pulses"], 5)
+        for field in ("passed", "exceeded_pulses", "max_error_ms"):
+            self.assertNotIn(field, summary)
+        failed = self.json_cli(*args, "--max-error-ms", "1", status=3)
+        self.assertEqual(failed["errors"], summary["errors"])
+        self.assertEqual(failed["worst_pulse"]["pulse_id"], "v4")
+        self.assertAlmostEqual(failed["worst_pulse"]["signed_error_ms"], -3)
+        self.assertFalse(failed["passed"])
+        self.assertEqual(failed["exceeded_pulses"], 1)
+        ok = self.json_cli("check-model", "--max-error-ms", "3", *args[1:])
+        self.assertTrue(ok["passed"])
+        self.assertEqual(ok["exceeded_pulses"], 0)
+        for flags in (("--max-error-ms",), ("--max-error-ms", "-1"), ("--max-error-ms", "NaN"),
+                      ("--max-error-ms", "1", "--max-error-ms", "2"), ("--auto",)):
+            with self.subTest(flags=flags):
+                self.run_cli(*args, *flags, status=2)
+        self.run_cli("verify", REFERENCE, DEVICE, "--max-error-ms", 1, status=2)
+        self.run_cli("check-model", saved, REFERENCE, args[-1], status=2)
+
+    def test_failed_check_flushes_large_json_to_a_pipe(self):
+        saved = self.work / "nested.json"
+        model = {"device_origin_s": 0, "reference_origin_s": 0, "rate": 1}
+        saved.write_text(json.dumps({"calibration": {"model": model}}), encoding="utf-8")
+        long_id = "脉冲" * 24000
+        ref = self.emit("ref.csv", ["pulse_id", "device_time_s"], [(long_id, 1)])
+        dev = self.emit("dev.csv", ["pulse_id", "device_time_s"], [(long_id, 2)])
+        report = self.json_cli("check-model", saved, ref, dev, "--max-error-ms", "0", status=3)
+        self.assertEqual(report["worst_pulse"]["pulse_id"], long_id)
+        self.assertEqual(report["worst_pulse"]["signed_error_ms"], 1000)
+
     def test_malformed_csv_config_and_model(self):
         invalid = self.work / "invalid.csv"
         invalid.write_bytes(b"pulse_id,device_time_s\nx,\xff\n")
@@ -153,6 +190,7 @@ class CliTest(unittest.TestCase):
         help_out = self.run_cli("--help").stdout
         self.assertIn("MoonClockSync", help_out)
         self.assertIn("align-edges", help_out)
+        self.assertIn("check-model", help_out)
 
         # Paths starting with "--" work after the "--" option terminator.
         dashed_dev = self.work / "--device.csv"

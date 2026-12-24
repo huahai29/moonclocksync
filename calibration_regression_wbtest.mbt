@@ -84,7 +84,11 @@ test "an overflowing baseline score only removes that score" {
 
 ///|
 fn curved_reference(i : Int32) -> Double {
-  let t = i.to_double()
+  curved_time(i.to_double())
+}
+
+///|
+fn curved_time(t : Double) -> Double {
   18.0 + t * 1.00004 + t * t * 0.00000025
 }
 
@@ -208,6 +212,37 @@ test "boundary gaps do not amplify local residual jitter into false rejections" 
 }
 
 ///|
+test "burst rechecking cannot project small jitter across a remote boundary gap" {
+  for reverse in [false, true] {
+    for count in [1, 5, 10] {
+      let index = (i : Int32) => if reverse { 159 - i } else { i }
+      let stamp = (i : Int32) => {
+        let k = index(i)
+        let t = k.to_double() + (if k < count { 0.0 } else { 2000.0 })
+        if reverse {
+          -t
+        } else {
+          t
+        }
+      }
+      let (reference, device) = audit_logs(
+        160,
+        i => stamp(i) + (index(i) % 16).to_double() * 0.000005,
+        i => {
+          stamp(i) + (if index(i) >= 12 && index(i) <= 14 { 0.01 } else { 0.0 })
+        },
+      )
+      let expected = if reverse {
+        ["145", "146", "147"]
+      } else {
+        ["12", "13", "14"]
+      }
+      assert_eq(calibrate(reference, device).rejected_ids, expected)
+    }
+  }
+}
+
+///|
 test "tested distances preserve smooth nonlinear drift horizons" {
   let (curved_ref, curved_dev) = audit_logs(480, curved_reference, i => {
     i.to_double()
@@ -239,7 +274,7 @@ test "coherent step jump after a gap does not count as tested extrapolation" {
   for jump_s in [0.5, 0.005] {
     let (ref_jumped, dev_jumped) = audit_logs(
       480,
-      i => curved_reference(i) + (if i >= 384 { jump_s } else { 0.0 }),
+      i => curved_time(gap_time(i)) + (if i >= 384 { jump_s } else { 0.0 }),
       gap_time,
       device_rows=",733,event after jump\n",
     )
@@ -253,10 +288,7 @@ test "coherent step jump after a gap does not count as tested extrapolation" {
 
   let (ref_clean, dev_clean) = audit_logs(
     480,
-    i => {
-      let t = gap_time(i)
-      18.0 + t * 1.00004 + t * t * 0.00000025
-    },
+    i => curved_time(gap_time(i)),
     gap_time,
   )
   let clean_report = verify(ref_clean, dev_clean)
@@ -268,7 +300,6 @@ test "coherent step jump after a gap does not count as tested extrapolation" {
 
 ///|
 test "frequency change across a long gap still catches jumps and preserves smooth curves" {
-  let curve = (t : Double) => 18.0 + t * 1.00004 + t * t * 0.00000025
   let jump_time = (i : Int32) => {
     if i < 384 {
       i.to_double()
@@ -278,7 +309,7 @@ test "frequency change across a long gap still catches jumps and preserves smoot
   }
   let (ref_jump, dev_jump) = audit_logs(
     480,
-    i => curve(jump_time(i)) + (if i >= 384 { 0.005 } else { 0.0 }),
+    i => curved_time(jump_time(i)) + (if i >= 384 { 0.005 } else { 0.0 }),
     jump_time,
     device_rows=",1209,late event\n",
   )
@@ -300,12 +331,196 @@ test "frequency change across a long gap still catches jumps and preserves smoot
   }
   let (ref_smooth, dev_smooth) = audit_logs(
     480,
-    i => curve(fast_time(i)),
+    i => curved_time(fast_time(i)),
     fast_time,
   )
   let smooth_report = verify(ref_smooth, dev_smooth)
   assert_true(
     smooth_report.final_fifth.tested_after_anchor_s is Some(distance) &&
     distance >= 245.0,
+  )
+}
+
+///|
+test "a negative clock step cannot be masked by later curvature on either side" {
+  for before in [false, true] {
+    let (reference, device) = audit_logs(
+      720,
+      i => {
+        let shifted = if before { i < 144 } else { i >= 576 }
+        curved_reference(i) - (if shifted { 0.005 } else { 0.0 })
+      },
+      i => i.to_double(),
+      device_rows=if before { ",-40,early\n" } else { ",759,late\n" },
+    )
+    let auto = calibrate_auto(reference, device).auto_selection.unwrap()
+    let report = auto.validation.unwrap()
+    if before {
+      assert_eq(report.first_fifth.tested_before_anchor_s, Some(0.0))
+    } else {
+      assert_eq(report.final_fifth.tested_after_anchor_s, Some(0.0))
+    }
+    assert_eq(auto.selected_model, "linear")
+  }
+}
+
+///|
+test "a recovered clock does not erase a discontinuity inside a holdout" {
+  let (reference, device) = audit_logs(
+    480,
+    i => curved_reference(i) + (if i >= 410 && i < 440 { 0.005 } else { 0.0 }),
+    i => i.to_double(),
+    device_rows=",519,late\n",
+  )
+  let auto = calibrate_auto(reference, device).auto_selection.unwrap()
+  let fold = auto.validation.unwrap().final_fifth
+  let distance = fold.tested_after_anchor_s.unwrap()
+  assert_true(distance > 0.0 && distance < 27.0)
+  assert_eq(fold.test_count, 96)
+  assert_true(fold.screened_linear.unwrap().max_ms > 5.0)
+  assert_eq(auto.selected_model, "linear")
+}
+
+///|
+test "three consecutive failed observations bound both holdout directions" {
+  for width in [2, 3, 16, 24] {
+    let (reference, device) = audit_logs(
+      480,
+      i => {
+        let bad = (i >= 70 - width && i < 70) || (i >= 410 && i < 410 + width)
+        curved_reference(i) + (if bad { 0.005 } else { 0.0 })
+      },
+      i => i.to_double(),
+    )
+    let report = verify(reference, device)
+    let expected = if width == 2 { 96.0 } else { 26.0 }
+    assert_eq(report.first_fifth.tested_before_anchor_s, Some(expected))
+    assert_eq(report.final_fifth.tested_after_anchor_s, Some(expected))
+    assert_eq(report.first_fifth.test_count, 96)
+    assert_eq(report.final_fifth.test_count, 96)
+  }
+}
+
+///|
+test "screening preserves clean neighbours around short timestamp bursts" {
+  for start in [0, 12, 53] {
+    for width in [2, 4, 7] {
+      let (reference, device) = audit_logs(
+        60,
+        i => 20.0 + i.to_double() * 1.000075,
+        i => {
+          i.to_double() +
+          (if i >= start && i < start + width { 0.02 } else { 0.0 })
+        },
+      )
+      let fitted = calibrate(reference, device)
+      assert_eq(
+        fitted.rejected_ids,
+        Array::makei(width, j => (start + j).to_string()),
+      )
+      assert_true((fitted.drift_ppm - 75.0).abs() < 1.0e-7)
+      assert_eq(fitted.coverage.usable_pulses, 60 - width)
+    }
+  }
+}
+
+///|
+test "an isolated bad pulse on each side of a burst does not erase good neighbours" {
+  let faults = [17, 25, 26, 27, 28, 29, 30, 31, 43]
+  for direction in [-1.0, 1.0] {
+    let (reference, device) = audit_logs(
+      60,
+      i => 120.5 + 5.0 * i.to_double() * 1.000075,
+      i => {
+        let delta = if i == 43 {
+          -0.022
+        } else if faults.contains(i) {
+          0.015
+        } else {
+          0.0
+        }
+        5.0 * i.to_double() + delta * direction
+      },
+    )
+    let calibration = calibrate(reference, device)
+    assert_eq(calibration.rejected_ids, faults.map(i => i.to_string()))
+    assert_true((calibration.drift_ppm - 75.0).abs() < 1.0e-7)
+  }
+}
+
+///|
+test "near the recording boundary a previous burst cannot overwhelm the clean majority" {
+  for mirror in [true, false] {
+    let faults : Array[String] = []
+    let (reference, device) = audit_logs(
+      240,
+      i => 12.0 + 1.00003 * i.to_double(),
+      i => {
+        let k = if mirror { 239 - i } else { i }
+        if (k >= 100 && k < 124) || (k >= 190 && k < 214) {
+          faults.push(i.to_string())
+          i.to_double() + 0.005
+        } else {
+          i.to_double()
+        }
+      },
+    )
+    let result = calibrate(reference, device)
+    assert_eq(result.rejected_ids.length(), 48)
+    assert_eq(result.rejected_ids, faults)
+  }
+}
+
+///|
+test "coincident reference timestamps cannot change holdouts when logs are permuted" {
+  let (reference, device) = audit_logs(
+    40,
+    i => if i == 7 { 6.0 } else { i.to_double() },
+    i => i.to_double(),
+  )
+  let original = verify(reference, device)
+  let reversed = verify(reference, Array::makei(40, i => device[39 - i]))
+  assert_eq(Json(original), Json(reversed))
+}
+
+///|
+test "timestamps on the configured screening threshold have a closed boundary" {
+  for sign in [1.0, -1.0] {
+    let (reference, device) = audit_logs(90, i => i.to_double(), i => {
+      let shift = if [8, 20, 30, 50, 75].contains(i) {
+        0.001
+      } else if i == 60 {
+        0.001000001
+      } else {
+        0.0
+      }
+      i.to_double() + sign * shift
+    })
+    let fitted = calibrate(reference, device)
+    assert_eq(fitted.outlier_cutoff_ms, Some(1.0))
+    assert_eq(fitted.rejected_ids, ["60"])
+  }
+}
+
+///|
+test "nonfinite drift and threshold arithmetic never reach a report" {
+  let (reference, device) = audit_logs(3, i => i.to_double() * 1.0e150, i => {
+    i.to_double() * 1.0e-155
+  })
+  assert_true(fails_clock_error(() => ignore(calibrate(reference, device))))
+  let (ref_jitter, dev_jitter) = audit_logs(
+    40,
+    i => i.to_double() + (if i % 2 == 0 { 0.1 } else { -0.1 }),
+    i => i.to_double(),
+  )
+  assert_true(
+    fails_clock_error(() => {
+      ignore(
+        calibrate_configured(ref_jitter, dev_jitter, Linear, {
+          ..CalibrationOptions::default(),
+          mad_multiplier: 1.0e308,
+        }),
+      )
+    }),
   )
 }

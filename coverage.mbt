@@ -67,6 +67,12 @@ fn coverage(
   }
   let spacing = median_in_place(spacings)
   let threshold = spacing * options.long_gap_multiplier
+  // Rounding affects both the gap and the cadence used to derive the
+  // threshold. Never hide a difference of half a sampling period or more.
+  let resolution = first.abs().max(last.abs()) * DOUBLE_EPSILON
+  let gap_slack = (resolution * (options.long_gap_multiplier + 1.0)).min(
+    spacing * 0.5,
+  )
   let long_gaps : Array[AnchorGap] = []
   for i in 1..<inliers.length() {
     let start_device_s = inliers[i - 1].device_s
@@ -75,7 +81,7 @@ fn coverage(
     if duration_s > largest.duration_s {
       largest = { start_device_s, end_device_s, duration_s, }
     }
-    if duration_s > threshold {
+    if duration_s - threshold > gap_slack {
       long_gaps.push({ start_device_s, end_device_s, duration_s, })
     }
   }

@@ -12,7 +12,7 @@ MoonClockSync 用于在测试结束后离线对齐两台设备的日志。以控
 
 | 语言 | 在项目中做什么 |
 | --- | --- |
-| MoonBit | 全部时钟校准、异常筛选、分段插值/反演、留出验证、无编号脉冲配对与 CSV 状态机 |
+| MoonBit | 全部时钟校准、异常筛选、分段插值/反演、留出验证、模型验收、无编号脉冲配对与 CSV 状态机 |
 | JavaScript | 命令行文件读写与独占发布（`cmd/main`），以及工具链、覆盖率与跨平台一致性校验脚本 |
 | Python | 仅用于 CLI 集成测试、独立高精数值对照与可选 IBL 公开数据下载，不参与运行时计算 |
 
@@ -21,6 +21,7 @@ MoonClockSync 用于在测试结束后离线对齐两台设备的日志。以控
 | 解析与导出 | CSV 状态机、设备日志读写、时间轴排序导出 | `csv.mbt`、`log.mbt` |
 | 线性与筛选 | 居中 OLS、局部漂移 MAD 筛选、覆盖诊断 | `calibration.mbt`、`coverage.mbt` |
 | 分段与选型 | 等时窗口中位数节点、模型校验/反演、自动选型、四组留出验证 | `piecewise.mbt`、`model.mbt`、`automatic.mbt`、`verification.mbt` |
+| 模型验收 | 用新脉冲检查已有模型，定位误差最大的脉冲和超限数量 | `model_check.mbt` |
 | 无编号配对 | 脉冲沿日志解析、区间滑窗配对、迭代细化与有界外推 | `edge_log.mbt`、`edge_matching.mbt` |
 | 配置与版本 | 校准选项解析/校验、单一版本与源码指纹 | `options.mbt`、`version.mbt` |
 | 宿主与示例 | Node.js CLI 入口、纯 MoonBit 库示例 | `cmd/main/`、`examples/library/` |
@@ -37,6 +38,21 @@ moon test --target js
 
 `align` 将时间轴写入新文件，默认要求输出位置所在的本地文件系统支持硬链接。命令会在标准输出中打印 JSON 报告，其中包括 `generator` 溯源信息（版本与源码摘要）、校准模型、估算的时钟漂移（ppm）、脉冲计数、剔除的脉冲 ID、异常值阈值和有效校准区间。已有输出文件会受到保护（保证边界见[CLI 安全交付](docs/CLI安全交付.md)）。输入无效或校准失败时，命令以状态码 2 退出，并向标准错误输出报告原因。
 
+打开 `timeline.csv` 查看示例结果。控制器在 `43.0 s` 发出命令，设备在本地时间 `31.07 s` 记录到电流上升。10 对同步脉冲给出的时钟漂移约为 `+50 ppm`，映射后的电流上升时间为 `43.0715535 s`，两条事件相差约 **71.55 ms**。这个时间差包含设备和测量链路的延迟。
+
+### 用另一组脉冲验收已保存的模型
+
+`verify` 用同一份录制的不同部分训练和验证。`check-model` 直接评估已保存的模型，既不重新拟合，也不剔除验收脉冲。下面用新文件名运行一次校准，再用未参加训练的 [5 对验收脉冲](examples/check-reference.csv) 和[设备记录](examples/check-device.csv) 设定 1 ms 的逐点误差上限。
+
+```sh
+moon run --target js cmd/main -- align examples/reference.csv examples/device.csv training.csv > training.json
+moon run --target js cmd/main -- check-model training.json examples/check-reference.csv examples/check-device.csv --max-error-ms 1
+```
+
+示例故意给 `v4` 加入偏差。5 对脉冲的绝对误差中位数约为 `0.15 ms`，`v4` 映射后比基准早 `3 ms`。报告中 `worst_pulse.signed_error_ms` 约为 `-3`，`exceeded_pulses` 为 `1`，`passed` 为 `false`，命令返回 **3**。将限值改为 `3` 可通过验收。去掉 `--max-error-ms` 只输出统计结果。
+
+请用同一套连续时钟下、未参与拟合的脉冲做验收。命令至少需要 1 对共有 ID，单侧脉冲会分别计数。未匹配的记录没有误差值，验收时还应检查 `matched_pulses` 是否足够。生成报告请使用 UTF-8，Windows PowerShell 5.1 可把 `> training.json` 换为 `| Out-File -Encoding utf8 training.json`。重定向文件由外壳写入，请避免使用已有文件名。
+
 ### 分段校准
 
 `align` 默认使用恒定时钟速率的线性模型。如果日志中的时钟漂移随时间缓慢变化，可以在输出路径后加上 `--piecewise`。
@@ -45,7 +61,7 @@ moon test --target js
 moon run --target js cmd/main -- align reference.csv device.csv timeline.csv --piecewise
 ```
 
-分段校准根据有效脉冲数选择等时窗口数。常规上限为 12 个，短日志减少窗口，长日志最多可用 24 个。每个窗口至少需要 8 个可用脉冲，再以窗口残差中位数建立修正节点。至少需要 3 个符合条件的窗口。报告会列出用于修正的节点。模型在节点间插值，并在两端沿用全局时钟速率。日志较短或主要关注外推精度时，可以使用线性模型。
+分段校准根据有效脉冲数选择等时窗口数。默认上限一般为 12 个，长日志最多可用 24 个。每窗默认至少需要 8 个有效脉冲。采样不均匀时，如果合格窗口少于 3 个，工具会逐步减少窗口数并重新分箱，直到获得至少 3 个节点或确认数据不足。每个节点采用窗内设备时间和残差各自的中位数。模型在校正后的节点之间插值，两端默认沿用全局时钟速率。
 
 ### 自动选择模型
 
@@ -79,7 +95,7 @@ moon run --target js cmd/main -- align reference.csv device.csv timeline.csv --a
 moon run examples/library --target wasm-gc
 ```
 
-完整调用代码见 [examples/library/main.mbt](examples/library/main.mbt)。核心库提供 `Event::new`、`read_log`、`read_device_log`、`calibrate*`、`verify*`、`timeline_csv`、`EdgeTrace::from_pulse_times`、`match_edges*`、`ClockModel::apply`、`ClockModel::invert`、`version` 与 `provenance_json`，`ClockModel` 与 `CalibrationOptions` 均支持 `@json.FromJson` 和 `ToJson`。
+完整调用代码见 [examples/library/main.mbt](examples/library/main.mbt)。核心库提供 `Event::new`、`read_log`、`read_device_log`、`calibrate*`、`verify*`、`check_model`、`timeline_csv`、`EdgeTrace::from_pulse_times`、`match_edges*`、`ClockModel::apply`、`ClockModel::invert`、`version` 与 `provenance_json`，`ClockModel` 与 `CalibrationOptions` 均支持 `@json.FromJson` 和 `ToJson`。
 
 ## 自定义校准参数与模型复用
 
@@ -104,7 +120,7 @@ moon run --target js cmd/main -- apply alignment.json another-device.csv convert
 moon run --target js cmd/main -- --version
 ```
 
-`apply` 可读取独立模型 JSON 或 `align`、`align-edges` 生成的完整报告（最大 64 MiB）。输入设备文件使用同一设备时钟和标准 CSV 格式；如果只转换普通事件，也可以只提供 `device_time_s` 和 `event` 列而省略 `pulse_id`。输出只包含转换后的设备记录，不重新拟合。
+`apply` 和 `check-model` 可读取独立模型 JSON 或 `align`、`align-edges` 生成的完整报告（最大 64 MiB）。`apply` 只转换设备记录，沿用原来的时钟模型。如果只转换普通事件，可以只提供 `device_time_s` 和 `event` 列，省略 `pulse_id`。
 
 在不支持硬链接的文件系统上，可以显式加 `--portable-output`。硬链接不可用时，工具会以独占方式复制，已有文件仍受保护。复制过程可能被其他程序看到。
 
@@ -137,11 +153,13 @@ node tests/consistency.mjs
 | `device_time_s` | 设备本地时钟的时间值，单位为秒，必须为有限数值。 |
 | `event` | 可选的事件标签。普通事件的 `pulse_id` 留空，且需要填写事件标签。 |
 
-表头字段可以按任意顺序排列，工具会忽略其他字段。支持带引号的字段、UTF-8 BOM、CRLF 和 LF。每份输入最多支持 100,000 行、256 列；CLI 读取上限为 8 MiB 字节（`apply` 报告为 64 MiB），核心库字符串解析上限为 8,388,608 个 UTF-16 code units。只在一台设备中出现的脉冲也会保留在时间轴中，模型拟合使用两台设备共有的脉冲。输出按校准后的时间排序，并保留每条记录的原始时间戳和来源。
+表头字段可以按任意顺序排列，工具会忽略其他字段。支持带引号的字段、UTF-8 BOM、CRLF 和 LF。每份输入最多支持 100,000 行、256 列。CLI 读取上限为 8 MiB（模型报告为 64 MiB），核心库字符串解析上限为 8,388,608 个 UTF-16 code units。只在一台设备中出现的脉冲也会保留在时间轴中，模型拟合使用两台设备共有的脉冲。输出按校准后的时间排序，并保留每条记录的原始时间戳和来源。两条设备记录因浮点精度映射到同一时刻时，按原始设备时间排序。
 
 `align` 至少需要 3 个时间戳互异的共有脉冲。匹配到至少 6 个脉冲时，工具以分离点对的斜率中位数估算初始速率，并用两台设备各自的时间戳中位数居中。筛选时，优先用邻近脉冲估算局部漂移，再对相对于局部趋势的偏差使用中位数绝对偏差（MAD）阈值。可用的局部估算不足时使用整体残差中位数。阈值最低为 1 ms，筛选后使用有效脉冲重新拟合。匹配到 3 至 5 个脉冲时，直接进行线性拟合。`verify` 至少需要 8 个共有脉冲。
 
-每份文件应使用同一条连续的时间基准。发生时钟重置或时钟速率明显变化时，可能需要分区间处理。超出共有脉冲区间的时间估计属于外推。校准可以衡量记录中同步脉冲的对齐程度。设备或测量通道自身的采集延迟需要另行测量。
+连续几个脉冲一起跳变时，工具会用较远的邻居复查局部趋势。只有过半邻居支持新趋势时才更新偏差，最终阈值保持不变。留出验证遇到时间跳变或连续 3 个无效观测时，已验证的外推距离会在该处停止增长，所有留出脉冲仍参与误差统计。
+
+每份文件应使用同一条连续的时间基准。异常点长期占据局部多数时，筛选可能把它们当成正常趋势。设备重启、时钟重置或速率明显改变时，请按连续时段分别校准。超出共有脉冲区间的时间估计属于外推。
 
 ## 真实数据验收
 
@@ -150,7 +168,10 @@ node tests/consistency.mjs
 ```sh
 python scripts/fetch_ibl_pulses.py ibl-pulses
 moon run --target js cmd/main -- verify ibl-pulses/probe01.csv ibl-pulses/probe00.csv
+moon run --target js tests/ibl_replay -- ibl-pulses
 ```
+
+[MoonBit 回放程序](tests/ibl_replay/main.mbt) 用前 3,819 对脉冲拟合并重新读取分段模型，用末尾 955 对验收，再逐项对照 `verify` 的末段留出结果。此次 P95 约为 **0.27745 ms**，最大绝对误差约为 **0.29626 ms**，出现在脉冲 `4746`。程序还会在隐藏原始 ID 后注入丢失和多余脉冲，逐对检查下文的配对结果。
 
 | 留出数据 | 筛选后的线性模型（中位数 / P95） | 分段模型（中位数 / P95） |
 | --- | --- | --- |

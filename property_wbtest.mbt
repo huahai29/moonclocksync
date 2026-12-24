@@ -226,7 +226,72 @@ test "P4 CSV timeline export and re-parse preserves arbitrary labels" {
 }
 
 ///|
-test "P5 bounded edge matching with random drops and noise yields zero false pairs" {
+test "P5 smooth thermal cycles with noise do not trigger wide-window rejection" {
+  let rng = property_rng(0x6a60d3U)
+  let reference : Array[Event] = []
+  let device : Array[Event] = []
+  for i in 0..<1440 {
+    let u = (i % 144).to_double()
+    let sign = if i / 144 % 2 == 0 { 1.0 } else { -1.0 }
+    // Continuous time and rate at every join. Peak rate error is 202 ppm.
+    let offset = sign * 0.000007 * u * (144.0 - u)
+    let t = i.to_double() * 5.0
+    let jitter = rng.between(-0.00025, 0.00025)
+    let id = i.to_string()
+    reference.push(Event::new(t + offset + jitter, pulse_id=id))
+    device.push(Event::new(t, pulse_id=id))
+  }
+  assert_eq(calibrate(reference, device).rejected_ids.length(), 0)
+}
+
+///|
+test "P6 short plateaus in either clock remain visible above the configured floor" {
+  let rng = property_rng(0x20261224U)
+  for on_device in [true, false] {
+    for floor_ms in [0.2, 1.0] {
+      let reference : Array[Event] = []
+      let device : Array[Event] = []
+      let faults : Array[String] = []
+      let floor_s = floor_ms / 1000.0
+      for i in 0..<(128 * 24) {
+        let t = i.to_double() + rng.between(-0.02, 0.02)
+        let id = i.to_string()
+        let run = i / 128
+        let offset = i % 128 - 48
+        let shift = if offset >= 0 && offset <= run {
+          faults.push(id)
+          if run % 2 == 0 {
+            1.5 * floor_s
+          } else {
+            -1.5 * floor_s
+          }
+        } else {
+          0.0
+        }
+        let jitter = rng.between(-0.02, 0.02) * floor_s
+        let observed = 30.0 + 1.00001 * t + t * t * 1.0e-8 + jitter
+        reference.push(
+          Event::new(
+            observed + (if on_device { 0.0 } else { shift }),
+            pulse_id=id,
+          ),
+        )
+        device.push(
+          Event::new(t + (if on_device { shift } else { 0.0 }), pulse_id=id),
+        )
+      }
+      let fitted = calibrate_configured(reference, device, Linear, {
+        ..CalibrationOptions::default(),
+        outlier_floor_ms: floor_ms,
+      })
+      assert_eq(fitted.rejected_ids.length(), faults.length())
+      assert_eq(fitted.rejected_ids, faults)
+    }
+  }
+}
+
+///|
+test "P7 bounded edge matching with random drops and noise yields zero false pairs" {
   let rng = property_rng(0xC10C57C1U)
   for round in 0..<10 {
     let drift_ppm = rng.between(-40.0, 40.0)

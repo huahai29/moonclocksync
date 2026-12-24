@@ -67,7 +67,7 @@ fn set_pair(
 priv struct CandidateWindow {
   first : Int32
   past : Int32
-  expected_s : Double
+  residual_s : Double?
 }
 
 ///|
@@ -120,15 +120,33 @@ priv struct MatchInterval {
 }
 
 ///|
+fn matching_precision(
+  area : MatchInterval,
+  tolerance : Double,
+) -> (Double, Double) {
+  // The input epochs can be much coarser than the elapsed times. This extra
+  // margin can veto uniqueness, but never qualifies a pair for acceptance.
+  let guard_s = area.r0.abs() * DOUBLE_EPSILON +
+    area.d0.abs() * DOUBLE_EPSILON / area.d_span * area.r_span
+  (inclusive_limit(tolerance, area.r_span), guard_s)
+}
+
+///|
 fn candidate_bounds(
   delta : Double,
   area : MatchInterval,
   tolerance : Double,
   bound : Double?,
 ) -> (Double, Double, Double) {
-  let expected_s = delta / area.d_span * area.r_span
+  let expected_s = if area.d_span == area.r_span {
+    delta
+  } else {
+    delta / area.d_span * area.r_span
+  }
+  // Compare elapsed times against closed endpoints. Subtracting the expected
+  // time again can lose a candidate exactly one tolerance away (e.g. 0.999 s).
   let (min_s, max_s) = match bound {
-    None => (-tolerance, tolerance)
+    None => (expected_s - tolerance, expected_s + tolerance)
     Some(limit) => {
       let spread = delta.abs() * limit
       let earliest = delta - spread
@@ -138,11 +156,11 @@ fn candidate_bounds(
         let from_end = area.r_span - remaining
         let width = remaining * limit
         (
-          earliest.max(from_end - width) - expected_s - tolerance,
-          latest.min(from_end + width) - expected_s + tolerance,
+          earliest.max(from_end - width) - tolerance,
+          latest.min(from_end + width) + tolerance,
         )
       } else {
-        (earliest - expected_s - tolerance, latest - expected_s + tolerance)
+        (earliest - tolerance, latest + tolerance)
       }
     }
   }
@@ -161,26 +179,43 @@ fn match_interval(
   promote : Array[PulseAnchor],
   promote_refined : Bool,
 ) -> Unit {
+  if area.r_begin == area.r_end || area.d_begin == area.d_end {
+    reference.no_candidate += area.r_active_end - area.r_active_begin
+    device.no_candidate += area.d_active_end - area.d_active_begin
+    return
+  }
   let coverage = Array::make(area.r_end - area.r_begin + 1, 0)
   let active_coverage = Array::make(area.r_end - area.r_begin + 1, 0)
   let windows : Array[CandidateWindow] = []
+  let (accepted_s, guard_s) = matching_precision(area, tolerance)
   let mut lower = area.r_begin
   let mut upper = area.r_begin
   for d in area.d_begin..<area.d_end {
     let delta = device.times[d] - area.d0
     let (expected_s, min_s, max_s) = candidate_bounds(
-      delta, area, tolerance, bound,
+      delta, area, accepted_s, bound,
     )
     while lower < area.r_end &&
-          reference.times[lower] - area.r0 - expected_s < min_s {
+          reference.times[lower] - area.r0 < min_s - guard_s {
       lower += 1
     }
     upper = upper.max(lower)
     while upper < area.r_end &&
-          reference.times[upper] - area.r0 - expected_s <= max_s {
+          reference.times[upper] - area.r0 <= max_s + guard_s {
       upper += 1
     }
-    windows.push({ first: lower, past: upper, expected_s, })
+    let residual_s = if upper == lower + 1 {
+      let observed_s = reference.times[lower] - area.r0
+      let residual = (observed_s - expected_s).abs()
+      if observed_s >= min_s && observed_s <= max_s && residual <= accepted_s {
+        Some(residual)
+      } else {
+        None
+      }
+    } else {
+      None
+    }
+    windows.push({ first: lower, past: upper, residual_s, })
     coverage[lower - area.r_begin] += 1
     coverage[upper - area.r_begin] -= 1
     if d >= area.d_active_begin && d < area.d_active_end {
@@ -200,15 +235,15 @@ fn match_interval(
     let d = area.d_begin + j
     let d_active = d >= area.d_active_begin && d < area.d_active_end
     let candidates = window.past - window.first
-    if candidates == 0 {
+    if candidates == 0 ||
+      window.past <= area.r_active_begin ||
+      window.first >= area.r_active_end {
       if d_active {
         device.no_candidate += 1
       }
     } else if candidates == 1 && coverage[window.first - area.r_begin] == 1 {
       let r = window.first
-      let r_active = r >= area.r_active_begin && r < area.r_active_end
-      let residual = (reference.times[r] - area.r0 - window.expected_s).abs()
-      if d_active && r_active && residual <= tolerance {
+      if d_active && window.residual_s is Some(residual) {
         set_pair(reference, device, r, d)
         inferred.count += 1
         inferred.max_residual_s = inferred.max_residual_s.max(residual)
@@ -323,56 +358,60 @@ fn extend_matching(
   let mut d_active_end = last.device_pulse
   let r_last = reference.times[r_active_end - 1]
   let d_last = device.times[d_active_end - 1]
+  // A closed 8 ms horizon includes both 0 - (-0.008) and 0.021 - 0.013.
+  // Use each clock's own scale so moving one epoch cannot expand the other.
+  let r_before = inclusive_limit(before_limit, start.r0.abs().max(before_limit))
+  let d_before = inclusive_limit(before_limit, start.d0.abs().max(before_limit))
+  let r_after = inclusive_limit(after_limit, r_last.abs().max(after_limit))
+  let d_after = inclusive_limit(after_limit, d_last.abs().max(after_limit))
   while r_active_begin > 0 &&
-        start.r0 - reference.times[r_active_begin - 1] <= before_limit {
+        start.r0 - reference.times[r_active_begin - 1] <= r_before {
     r_active_begin -= 1
   }
   while d_active_begin > 0 &&
-        start.d0 - device.times[d_active_begin - 1] <= before_limit {
+        start.d0 - device.times[d_active_begin - 1] <= d_before {
     d_active_begin -= 1
   }
   while r_active_end < reference.times.length() &&
-        reference.times[r_active_end] - r_last <= after_limit {
+        reference.times[r_active_end] - r_last <= r_after {
     r_active_end += 1
   }
   while d_active_end < device.times.length() &&
-        device.times[d_active_end] - d_last <= after_limit {
+        device.times[d_active_end] - d_last <= d_after {
     d_active_end += 1
   }
   // Scan guard bands using the exact candidate_bounds predicate so floating-point
   // rounding never drops a competing pulse near the active horizon.
   let before_area = { ..start, bracketed: false, }
   let after_area = { ..ending, r0: r_last, d0: d_last, bracketed: false, }
+  let (before_tol, before_guard) = matching_precision(before_area, tolerance)
+  let (after_tol, after_guard) = matching_precision(after_area, tolerance)
   let mut r_scan_begin = r_active_begin
   let mut d_scan_begin = d_active_begin
   let mut r_scan_end = r_active_end
   let mut d_scan_end = d_active_end
   if d_active_begin < first.device_pulse - 1 {
-    let (expected_s, min_s, _) = candidate_bounds(
+    let (_, min_s, _) = candidate_bounds(
       device.times[d_active_begin] - start.d0,
       before_area,
-      tolerance,
+      before_tol,
       Some(bound),
     )
-    if expected_s.is_finite() && !min_s.is_nan() {
-      while r_scan_begin > 0 &&
-            !(reference.times[r_scan_begin - 1] - start.r0 - expected_s < min_s) {
-        r_scan_begin -= 1
-      }
+    while r_scan_begin > 0 &&
+          reference.times[r_scan_begin - 1] - start.r0 >= min_s - before_guard {
+      r_scan_begin -= 1
     }
   }
   if r_active_begin < first.reference_pulse - 1 {
     let r_far = reference.times[r_active_begin] - start.r0
     while d_scan_begin > 0 {
-      let (expected_s, _, max_s) = candidate_bounds(
+      let (_, _, max_s) = candidate_bounds(
         device.times[d_scan_begin - 1] - start.d0,
         before_area,
-        tolerance,
+        before_tol,
         Some(bound),
       )
-      if expected_s.is_finite() &&
-        !max_s.is_nan() &&
-        r_far - expected_s <= max_s {
+      if r_far <= max_s + before_guard {
         d_scan_begin -= 1
       } else {
         break
@@ -380,31 +419,27 @@ fn extend_matching(
     }
   }
   if d_active_end > last.device_pulse {
-    let (expected_s, _, max_s) = candidate_bounds(
+    let (_, _, max_s) = candidate_bounds(
       device.times[d_active_end - 1] - d_last,
       after_area,
-      tolerance,
+      after_tol,
       Some(bound),
     )
-    if expected_s.is_finite() && !max_s.is_nan() {
-      while r_scan_end < reference.times.length() &&
-            reference.times[r_scan_end] - r_last - expected_s <= max_s {
-        r_scan_end += 1
-      }
+    while r_scan_end < reference.times.length() &&
+          reference.times[r_scan_end] - r_last <= max_s + after_guard {
+      r_scan_end += 1
     }
   }
   if r_active_end > last.reference_pulse {
     let r_far = reference.times[r_active_end - 1] - r_last
     while d_scan_end < device.times.length() {
-      let (expected_s, min_s, _) = candidate_bounds(
+      let (_, min_s, _) = candidate_bounds(
         device.times[d_scan_end] - d_last,
         after_area,
-        tolerance,
+        after_tol,
         Some(bound),
       )
-      if expected_s.is_finite() &&
-        !min_s.is_nan() &&
-        !(r_far - expected_s < min_s) {
+      if r_far >= min_s - after_guard {
         d_scan_end += 1
       } else {
         break
@@ -546,8 +581,9 @@ pub fn match_edges_configured(
     if i > 0 {
       let area = bracket(ref_side, dev_side, anchors[i - 1], anchor)
       if bound is Some(limit) {
+        let max_difference = area.d_span * limit + 2.0 * tolerance_s
         guard (area.r_span - area.d_span).abs() <=
-          area.d_span * limit + 2.0 * tolerance_s else {
+          inclusive_limit(max_difference, area.r_span.max(area.d_span)) else {
           raise InvalidInput(
             "anchors",
             "Trusted interval \{i} exceeds the supplied clock rate bound",
@@ -583,8 +619,17 @@ pub fn match_edges_configured(
   )
   let mut promoted_total = 0
   let mut promoted_max_residual = 0.0
+  let first = anchors[0]
+  let last = anchors[anchors.length() - 1]
+  // Once the shorter side is exhausted, preserving every match rules out
+  // further improvement. Avoid rebuilding one empty interval per promoted pair.
+  let capacity = (last.reference_pulse - first.reference_pulse).min(
+      last.device_pulse - first.device_pulse,
+    ) +
+    1 -
+    anchors.length()
   for _round in 0..<16 {
-    if current_promoted.is_empty() {
+    if current_promoted.is_empty() || current_inferred.count >= capacity {
       break
     }
     let next_ref = MatchSide::new(reference.pulse_times)
@@ -629,8 +674,6 @@ pub fn match_edges_configured(
   let (ref_side, dev_side, inferred) = (
     current_ref, current_dev, current_inferred,
   )
-  let first = anchors[0]
-  let last = anchors[anchors.length() - 1]
   let interior_count = inferred.count
   let (outside_reference, outside_device) = if bound is Some(limit) &&
     options.extrapolate_s > 0.0 {

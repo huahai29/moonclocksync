@@ -14,6 +14,8 @@ pub fn calibrate_configured(Array[Event], Array[Event], CalibrationMode, Calibra
 
 pub fn calibrate_piecewise(Array[Event], Array[Event]) -> Calibration raise ClockError
 
+pub fn check_model(ClockModel, Array[Event], Array[Event], max_error_ms? : Double) -> ModelCheck raise ClockError
+
 pub fn match_edges(EdgeTrace, EdgeTrace, Array[PulseAnchor], Double) -> EdgeMatch raise ClockError
 
 pub fn match_edges_configured(EdgeTrace, EdgeTrace, Array[PulseAnchor], Double, EdgeMatchingOptions) -> EdgeMatch raise ClockError
@@ -217,6 +219,19 @@ pub struct Holdout {
 pub fn Holdout::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
+pub struct ModelCheck {
+  matched_pulses : Int32
+  reference_only_pulses : Int32
+  device_only_pulses : Int32
+  errors : ErrorSummary
+  worst_pulse : PulseError
+  max_error_ms : Double?
+  exceeded_pulses : Int32?
+  passed : Bool?
+}
+pub fn ModelCheck::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
 pub struct ModelSelection {
   selected_model : String
   reason : String
@@ -230,6 +245,16 @@ pub(all) struct PulseAnchor {
   device_pulse : Int32
 }
 pub fn PulseAnchor::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct PulseError {
+  pulse_id : String
+  device_time_s : Double
+  reference_time_s : Double
+  aligned_time_s : Double
+  signed_error_ms : Double
+}
+pub fn PulseError::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
 pub struct Verification {

@@ -210,9 +210,13 @@ pub fn ClockModel::invert(
           lo = mid
         }
       }
-      knots[lo].device_time_s +
-      (reference_time_s - knot_image(self, knots[lo])) /
-      knot_rate(self, knots[lo], knots[hi])
+      interpolate_segment(
+        reference_time_s,
+        knot_image(self, knots[lo]),
+        knot_image(self, knots[hi]),
+        knots[lo].device_time_s,
+        knots[hi].device_time_s,
+      )
     }
   }
   guard inverse.is_finite() else {

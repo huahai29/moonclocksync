@@ -148,3 +148,150 @@ test "single-column edge CSV rejects explicit quoted empty timestamps with line 
   let with_blank_line = read_edge_log("device_time_s\n0\n\n1\n2\n")
   assert_eq(with_blank_line.pulse_times.length(), 3)
 }
+
+///|
+test "both ends of a millisecond window retain competing decimal timestamps" {
+  for competitor in [0.999, 1.001] {
+    let single = EdgeTrace::from_pulse_times([0.0, 1.0, 10.0])
+    let two = EdgeTrace::from_pulse_times([
+      0.0,
+      competitor.min(1.0),
+      competitor.max(1.0),
+      10.0,
+    ])
+    for swap in [false, true] {
+      let (reference, device) = if swap { (single, two) } else { (two, single) }
+      let report = match_edges(
+          reference,
+          device,
+          [
+            { reference_pulse: 1, device_pulse: 1, },
+            {
+              reference_pulse: reference.pulse_times.length(),
+              device_pulse: device.pulse_times.length(),
+            },
+          ],
+          1.0,
+        ).report
+      assert_eq(report.inferred_pairs, 0)
+      assert_eq(report.reference.ambiguous, reference.pulse_times.length() - 2)
+      assert_eq(report.device.ambiguous, device.pulse_times.length() - 2)
+    }
+  }
+}
+
+///|
+test "tolerance comparisons admit endpoints but not clearly distant candidates" {
+  let device = EdgeTrace::from_pulse_times([0.0, 1.0, 10.0])
+  let anchors = [
+    { reference_pulse: 1, device_pulse: 1, },
+    { reference_pulse: 3, device_pulse: 3, },
+  ]
+  for t in [0.998999, 0.999, 1.001, 1.001001] {
+    let reference = EdgeTrace::from_pulse_times([0.0, t, 10.0])
+    let expected = if t >= 0.999 && t <= 1.001 { 1 } else { 0 }
+    for ppm in [None, Some(50.0)] {
+      let report = match_edges_configured(reference, device, anchors, 1.0, {
+          ..EdgeMatchingOptions::default(),
+          max_rate_ppm: ppm,
+        }).report
+      assert_eq(report.inferred_pairs, expected)
+      assert_eq(report.device.no_candidate, 1 - expected)
+    }
+  }
+}
+
+///|
+test "epoch rounding can create a competitor but cannot authorize an excess residual" {
+  let epoch = 1700000000.0
+  let relative = EdgeTrace::from_pulse_times([0.0, 1.0, 10.0])
+  let shifted = EdgeTrace::from_pulse_times([
+    epoch,
+    epoch + 1.0,
+    epoch + 1.0004,
+    epoch + 10.0,
+  ])
+  for swap in [false, true] {
+    let (reference, device) = if swap {
+      (shifted, relative)
+    } else {
+      (relative, shifted)
+    }
+    let result = match_edges(
+      reference,
+      device,
+      [
+        { reference_pulse: 1, device_pulse: 1, },
+        {
+          reference_pulse: reference.pulse_times.length(),
+          device_pulse: device.pulse_times.length(),
+        },
+      ],
+      0.4,
+    )
+    assert_eq(result.report.inferred_pairs, 0)
+    assert_true(result.report.device.ambiguous > 0)
+  }
+  // The excess is smaller than the epoch quantization guard. It must not
+  // produce a new match when the guard candidate is the only one present.
+  let excess = EdgeTrace::from_pulse_times([epoch, epoch + 1.0004, epoch + 10.0])
+  let checked = match_edges(
+    excess,
+    relative,
+    [
+      { reference_pulse: 1, device_pulse: 1, },
+      { reference_pulse: 3, device_pulse: 3, },
+    ],
+    0.4,
+  )
+  assert_eq(checked.report.inferred_pairs, 0)
+  assert_eq(checked.report.reference.no_candidate, 1)
+}
+
+///|
+test "guard-only candidates count as unavailable on both sides" {
+  let active = EdgeTrace::from_pulse_times([-10.0, 0.0, 4.0])
+  let outside = EdgeTrace::from_pulse_times([-10.0, 0.0, 5.0, 6.0])
+  let anchors = [
+    { reference_pulse: 1, device_pulse: 1, },
+    { reference_pulse: 2, device_pulse: 2, },
+  ]
+  let options = {
+    ..EdgeMatchingOptions::default(),
+    extrapolate_s: 4.0,
+    max_rate_ppm: Some(250000.0),
+  }
+  let left = match_edges_configured(active, outside, anchors, 1000.0, options)
+  let right = match_edges_configured(outside, active, anchors, 1000.0, options)
+  assert_eq(left.report.reference.no_candidate, 1)
+  assert_eq(right.report.device.no_candidate, 1)
+  assert_eq(left.report.device.outside_anchor_span, 2)
+  assert_eq(right.report.reference.outside_anchor_span, 2)
+}
+
+///|
+test "refinement cannot displace an accepted neighbouring pair" {
+  // Promoting 4 -> 4.2 moves the prediction at 7 to 7.1. That puts 6.05
+  // outside the 1 s tolerance, so the entire second pass must be discarded.
+  let reference = EdgeTrace::from_pulse_times([0.0, 1.0, 4.2, 6.05, 10.0])
+  let device = EdgeTrace::from_pulse_times([0.0, 4.0, 7.0, 9.8, 10.0])
+  let anchors = [
+    { reference_pulse: 1, device_pulse: 1, },
+    { reference_pulse: 5, device_pulse: 5, },
+  ]
+  let options = {
+    ..EdgeMatchingOptions::default(),
+    max_rate_ppm: Some(100000.0),
+  }
+  let first = match_edges_configured(
+    reference, device, anchors, 1000.0, options,
+  )
+  let refined = match_edges_configured(reference, device, anchors, 1000.0, {
+    ..options,
+    refine: true,
+  })
+  assert_eq(first.report.inferred_pairs, 2)
+  assert_eq(refined.device[1].pulse_id, "edge-3")
+  assert_eq(refined.device[2].pulse_id, "edge-4")
+  assert_eq(Json(refined.report), Json(first.report))
+}
