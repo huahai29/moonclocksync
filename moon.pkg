@@ -1,4 +1,6 @@
 import {
+  "moonbitlang/core/bigint",
+  "moonbitlang/core/math",
   "moonbitlang/core/string",
   "moonbitlang/core/json",
 }

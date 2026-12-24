@@ -98,43 +98,6 @@ fn with_generator(report : Json) -> Json {
 }
 
 ///|
-let usage : String =
-  #|MoonClockSync
-  #|  align REFERENCE.csv DEVICE.csv NEW_TIMELINE.csv [--piecewise|--auto]
-  #|  verify REFERENCE.csv DEVICE.csv
-  #|  match-edges REFERENCE.csv DEVICE.csv ANCHORS.csv TOLERANCE_MS
-  #|  verify-edges REFERENCE.csv DEVICE.csv ANCHORS.csv TOLERANCE_MS
-  #|  align-edges REFERENCE.csv DEVICE.csv ANCHORS.csv TOLERANCE_MS NEW_TIMELINE.csv [--piecewise|--auto]
-  #|  apply MODEL.json DEVICE.csv NEW_TIMELINE.csv
-  #|  check-model MODEL.json REFERENCE.csv DEVICE.csv [--max-error-ms NUMBER]
-  #|  --version
-  #|Options: --config FILE, --max-rate-ppm NUMBER, --refine, --extrapolate-s NUMBER, --portable-output
-
-///|
-priv struct CommandOptions {
-  paths : Array[String]
-  calibration : @clock.CalibrationOptions
-  mode : @clock.CalibrationMode
-  edge : @clock.EdgeMatchingOptions
-  max_error_ms : Double?
-  portable_output : Bool
-}
-
-///|
-fn parse_number(
-  value : String,
-  field : String,
-) -> Double raise @clock.ClockError {
-  let number = @string.parse_double(value[:]) catch {
-    _ => raise @clock.InvalidInput(field, "Expected a finite number")
-  }
-  guard number.is_finite() else {
-    raise @clock.InvalidInput(field, "Expected a finite number")
-  }
-  number
-}
-
-///|
 fn read_json(
   path : String,
   limit_mib~ : Int32 = 8,
@@ -151,85 +114,6 @@ fn load_model(path : String) -> @clock.ClockModel raise @clock.ClockError {
 }
 
 ///|
-fn parse_options(
-  command : String,
-  args : ArrayView[String],
-) -> CommandOptions raise @clock.ClockError {
-  let accepts_edge = command == "match-edges" ||
-    command == "align-edges" ||
-    command == "verify-edges"
-  let accepts_mode = command == "align" || command == "align-edges"
-  let accepts_config = accepts_mode ||
-    command == "verify" ||
-    command == "verify-edges"
-  let accepts_output = accepts_mode || command == "apply"
-  let paths : Array[String] = []
-  let seen : Map[String, Bool] = Map([])
-  let mut mode : @clock.CalibrationMode = Linear
-  let mut config = @clock.CalibrationOptions::default()
-  let mut edge = @clock.EdgeMatchingOptions::default()
-  let mut max_error_ms = None
-  let mut portable_output = false
-  let mut options = true
-  let mut i = 0
-  while i < args.length() {
-    let arg = args[i]
-    i += 1
-    if !options || !arg.has_prefix("--") {
-      paths.push(arg)
-      continue
-    }
-    if arg == "--" {
-      options = false
-      continue
-    }
-    let group = if arg == "--auto" || arg == "--piecewise" {
-      "mode"
-    } else {
-      arg
-    }
-    guard !seen.contains(group) else {
-      raise @clock.InvalidInput(arg, "Duplicate or conflicting option")
-    }
-    seen.set(group, true)
-    match arg {
-      "--auto" if accepts_mode => mode = Auto
-      "--piecewise" if accepts_mode => mode = Piecewise
-      "--portable-output" if accepts_output => portable_output = true
-      "--refine" if accepts_edge => edge = { ..edge, refine: true, }
-      "--max-error-ms" if command == "check-model" => {
-        guard i < args.length() else {
-          raise @clock.InvalidInput(arg, "Missing option value")
-        }
-        max_error_ms = Some(parse_number(args[i], arg))
-        i += 1
-      }
-      "--config" if accepts_config => {
-        guard i < args.length() else {
-          raise @clock.InvalidInput(arg, "Missing option value")
-        }
-        config = @clock.read_calibration_options(read_json(args[i]))
-        i += 1
-      }
-      "--max-rate-ppm" | "--extrapolate-s" if accepts_edge => {
-        guard i < args.length() else {
-          raise @clock.InvalidInput(arg, "Missing option value")
-        }
-        let number = parse_number(args[i], arg)
-        if arg == "--max-rate-ppm" {
-          edge = { ..edge, max_rate_ppm: Some(number), }
-        } else {
-          edge = { ..edge, extrapolate_s: number, }
-        }
-        i += 1
-      }
-      _ => raise @clock.InvalidInput(arg, "Unsupported option for \{command}")
-    }
-  }
-  { paths, calibration: config, mode, edge, max_error_ms, portable_output, }
-}
-
-///|
 fn write_timeline(
   reference : Array[@clock.Event],
   device : Array[@clock.Event],
@@ -238,6 +122,15 @@ fn write_timeline(
   portable : Bool,
 ) -> Unit raise @clock.ClockError {
   let csv = @clock.timeline_csv(reference, device, model)
+  publish_csv(output, csv, portable)
+}
+
+///|
+fn publish_csv(
+  output : String,
+  csv : String,
+  portable : Bool,
+) -> Unit raise @clock.ClockError {
   let error = write_new(output, csv, portable)
   guard error.is_empty() else { raise @clock.InvalidInput(output, error) }
 }
@@ -248,13 +141,28 @@ fn align(
   device : Array[@clock.Event],
   output : String,
   options : CommandOptions,
-) -> @clock.Calibration raise @clock.ClockError {
+  matching? : @clock.EdgeMatchReport,
+) -> Json raise @clock.ClockError {
   let fitted = @clock.calibrate_configured(
     reference,
     device,
     options.mode,
     options.calibration,
   )
+  let report : Json = match matching {
+    Some(info) => { "matching": Json(info), "calibration": Json(fitted) }
+    None => Json(fitted)
+  }
+  if options.strict is Some(policy) {
+    let (r, d) = load_evidence(options)
+    let audit = fitted.audit(r, d, policy, training=(reference, device))
+    if report is Object(fields) {
+      fields.set("audit", Json(audit))
+    }
+    if !gate_passed(audit.status) {
+      return report
+    }
+  }
   write_timeline(
     reference,
     device,
@@ -262,7 +170,7 @@ fn align(
     output,
     options.portable_output,
   )
-  fitted
+  report
 }
 
 ///|
@@ -299,7 +207,9 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
   let options = parse_options(command, args[1:])
   let report : Json = match (command, options.paths) {
     ("align", [reference, device, output]) =>
-      Json(align(load(reference), load(device), output, options))
+      align(load(reference), load(device), output, options)
+    ("align-sessions", [reference, device, output]) =>
+      run_sessions(reference, device, output, options)
     ("verify", [reference, device]) =>
       Json(
         @clock.verify_configured(
@@ -308,6 +218,26 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
           options.calibration,
         ),
       )
+    ("probe-edges", [reference, device, .. files]) if files.length() <= 1 => {
+      guard options.probe is Some(policy) && policy.max_rate_ppm is Some(ppm) else {
+        raise @clock.InvalidInput(command, "Expected --max-rate-ppm")
+      }
+      let required = if files.length() == 1 {
+        @clock.read_pulse_anchors(read_text(files[0]), source=files[0])
+      } else {
+        []
+      }
+      Json(
+        @clock.probe_edges(
+          @clock.read_edge_log(read_text(reference), source=reference),
+          @clock.read_edge_log(read_text(device), source=device),
+          ppm,
+          min_shared=policy.min_shared,
+          anchor_error_ms=policy.anchor_error_ms,
+          required~,
+        ),
+      )
+    }
     ("match-edges", [reference, device, anchors, tolerance]) =>
       Json(
         match_edge_files(reference, device, anchors, tolerance, options).report,
@@ -334,18 +264,30 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
           "Only \{trusted} trusted and \{inferred} inferred pairs. Alignment needs at least three pairs. Run match-edges for diagnostics.",
         )
       }
-      let calibration = align(result.reference, result.device, output, options)
-      { "matching": Json(result.report), "calibration": Json(calibration) }
-    }
-    ("apply", [model_path, device_path, output]) => {
-      let model = load_model(model_path)
-      let device = @clock.read_device_log(
-        read_text(device_path),
-        source=device_path,
+      align(
+        result.reference,
+        result.device,
+        output,
+        options,
+        matching=result.report,
       )
-      write_timeline([], device, model, output, options.portable_output)
-      { "applied_rows": Json(device.length()) }
     }
+    ("apply", [model_path, device_path, output]) =>
+      apply_file(model_path, device_path, output, options)
+    ("audit" | "explain" | "check-model", [model_path, reference, device]) if options.strict
+      is Some(policy) =>
+      inspect_report(command, model_path, reference, device, options, policy)
+    ("diff", [previous, current, reference, device]) if options.strict
+      is Some(policy) =>
+      inspect_report(
+        command,
+        current,
+        reference,
+        device,
+        options,
+        policy,
+        previous~,
+      )
     ("check-model", [model_path, reference, device]) => {
       let checked = @clock.check_model(
         load_model(model_path),

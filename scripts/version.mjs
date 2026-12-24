@@ -14,7 +14,9 @@ const paths = [
   ),
   'moon.mod',
   'moon.pkg',
-  'cmd/main/main.mbt',
+  ...readdirSync(new URL('cmd/main/', root))
+    .filter(p => p.endsWith('.mbt') && !/_(?:wb|bb)?test\.mbt$/.test(p))
+    .map(p => `cmd/main/${p}`),
   'cmd/main/moon.pkg',
 ].sort();
 

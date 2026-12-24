@@ -1,6 +1,8 @@
 # CLI 安全交付与保证边界
 
-本文档说明 `align`、`align-edges` 和 `apply` 在写出时间轴 CSV 时的文件发布机制与保证范围。
+本文档说明 `align`、`align-edges`、`align-sessions` 和 `apply` 在写出时间轴 CSV 时的文件发布机制与保证范围。
+
+严格模式在创建暂存文件前完成验收。退出码 3 或 4 时仅输出 JSON，不写时间轴。多会话必须全部通过。严格 `apply` 对每个待转换行核查，包含带脉冲编号的行。Shell 重定向的标准输出文件由调用者管理，不受 CSV 防覆盖机制保护。
 
 ## 写入流程（`cmd/main/main.mbt::write_new`）
 

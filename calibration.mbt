@@ -58,6 +58,7 @@ pub struct Calibration {
   inlier_min_device_time_s : Double
   inlier_max_device_time_s : Double
   coverage : CalibrationCoverage
+  continuity : ClockContinuity
   auto_selection : ModelSelection?
 }
 
@@ -504,6 +505,7 @@ fn build_calibration(
     inlier_min_device_time_s: fitted.inliers[0].device_s,
     inlier_max_device_time_s: fitted.inliers[fitted.inliers.length() - 1].device_s,
     coverage: with_knot_coverage(coverage, model, device),
+    continuity: inspect_continuity(matched.pairs, model, fitted.cutoff_ms, None),
     auto_selection,
   }
 }

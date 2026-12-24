@@ -5,15 +5,13 @@ import ast
 from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
 import csv
+import math
 from pathlib import Path
 from struct import iter_unpack
 from urllib.request import ProxyHandler, build_opener
 
 
-SESSION = (
-    "https://ibl.flatironinstitute.org/public/mainenlab/Subjects/"
-    "ZM_2240/2020-01-21/001/raw_ephys_data/"
-)
+BASE = "https://ibl.flatironinstitute.org/public/mainenlab/Subjects/ZM_2240/"
 SOURCES = {
     "probe00": (
         "_spikeglx_sync.channels.probe00.c709f542-27a8-4fe8-9b0d-af7c24b4e241.npy",
@@ -30,6 +28,27 @@ SOURCES = {
 }
 
 
+SECOND_SOURCES = {
+    "probe00": (
+        "_spikeglx_sync.channels.probe00.d8731867-293e-4b18-a996-fe52d23543b2.npy",
+        "_spikeglx_sync.polarities.probe00.5d3f5477-a25d-402e-a3d2-616a48830207.npy",
+        "_spikeglx_sync.times.probe00.a0d2dc58-5e31-4141-a123-08a7318047f6.npy",
+        "_spikeglx_ephysData_g0_t0.imec0.sync.68c95b4e-5c91-4b2a-8bc0-bd9d317e7f94.npy",
+    ),
+    "probe01": (
+        "_spikeglx_sync.channels.probe01.f6ae8e87-0706-452a-b80d-8c53ca5be920.npy",
+        "_spikeglx_sync.polarities.probe01.473a33e2-69f7-4330-b771-50104b38d878.npy",
+        "_spikeglx_sync.times.probe01.ea14f600-b0e3-408c-85df-3d40aeefa113.npy",
+        "_spikeglx_ephysData_g0_t0.imec1.sync.0d2ffc9b-bc9a-4dd2-8c8d-2f5479288edb.npy",
+    ),
+}
+
+RECORDINGS = {
+    "2020-01-21": (4774, SOURCES),
+    "2020-01-22": (4648, SECOND_SOURCES),
+}
+
+
 def load_array(opener, url):
     with opener.open(url, timeout=30) as response:
         blob = response.read(512 * 1024 + 1)
@@ -43,16 +62,18 @@ def load_array(opener, url):
     return [value for value, in iter_unpack(formats[metadata["descr"]], blob[end:])]
 
 
-def read_probe(opener, probe):
+def read_probe(opener, probe, recording):
+    count, sources = RECORDINGS[recording]
+    folder = BASE + recording + "/001/raw_ephys_data/"
     channels, polarities, times, mapping = (
-        load_array(opener, SESSION + probe + "/" + name) for name in SOURCES[probe]
+        load_array(opener, folder + probe + "/" + name) for name in sources[probe]
     )
     pulses = [
         time
         for channel, sign, time in zip(channels, polarities, times, strict=True)
         if channel == 6 and sign == 1
     ]
-    if len(pulses) != 4774 or any(
+    if len(pulses) != count or any(
         not 0.98 < later - earlier < 1.02
         for earlier, later in zip(pulses, pulses[1:])
     ):
@@ -60,11 +81,16 @@ def read_probe(opener, probe):
 
     local = mapping[::2]
     session = mapping[1::2]
+    if (len(local) < 2 or len(session) != len(local) or not all(map(math.isfinite, mapping))
+            or any(x >= y for series in (local, session) for x, y in zip(series, series[1:]))):
+        raise ValueError(f"{probe}: malformed time mapping")
     mapped = []
     for time in pulses:
         index = max(0, min(len(local) - 2, bisect_right(local, time) - 1))
         fraction = (time - local[index]) / (local[index + 1] - local[index])
         mapped.append(session[index] + fraction * (session[index + 1] - session[index]))
+    if not all(map(math.isfinite, mapped)):
+        raise ValueError(f"{probe}: nonfinite mapped timestamps")
     return pulses, mapped
 
 
@@ -72,18 +98,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new directory for the two CSV files")
     parser.add_argument("--direct", action="store_true", help="connect without a proxy")
+    parser.add_argument("--session", choices=sorted(RECORDINGS), default="2020-01-21",
+                        help="IBL ZM_2240 session date")
     args = parser.parse_args()
+    _, sources = RECORDINGS[args.session]
     if args.output.exists():
         parser.error(f"output directory already exists: {args.output}")
     opener = build_opener(ProxyHandler({})) if args.direct else build_opener()
     with ThreadPoolExecutor(max_workers=2) as executor:
-        first, second = executor.map(lambda probe: read_probe(opener, probe), SOURCES)
+        first, second = executor.map(lambda probe: read_probe(opener, probe, args.session), sources)
     delta = max(abs(a - b) for a, b in zip(first[1], second[1], strict=True))
     if delta >= 0.001:
         raise ValueError(f"Published time mappings disagree by {delta * 1000:.6f} ms")
 
     args.output.mkdir()
-    for probe, (times, _) in zip(SOURCES, (first, second), strict=True):
+    for probe, (times, _) in zip(sources, (first, second), strict=True):
         with (args.output / f"{probe}.csv").open("x", newline="", encoding="ascii") as handle:
             writer = csv.writer(handle, lineterminator="\n")
             writer.writerow(("pulse_id", "device_time_s"))

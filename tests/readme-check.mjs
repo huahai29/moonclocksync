@@ -46,12 +46,16 @@ function checkOptionsDocumented() {
 }
 
 function runCli(...args) {
+  return runExpecting(0, ...args);
+}
+
+function runExpecting(status, ...args) {
   const completed = spawnSync(moon, ['run', '--target', 'js', 'cmd/main', '--', ...args], {
     cwd: root,
     encoding: 'utf8',
     timeout: 90_000,
   });
-  assert.equal(completed.status, 0, `${args.join(' ')} failed: ${completed.stderr}`);
+  assert.equal(completed.status, status, `${args.join(' ')} failed: ${completed.stderr}`);
   return completed.stdout;
 }
 
@@ -96,6 +100,42 @@ function checkQuickStartCommands() {
       ),
     );
     assert.equal(alignedEdges.calibration.matched_pulses, 4);
+
+    const checks = ['examples/audit-reference.csv', 'examples/audit-device.csv'];
+    const limits = ['--max-error-ms', '1', '--max-rate-ppm', '100', '--anchor-error-ms', '0.05'];
+    const train = ['examples/reference.csv', 'examples/device.csv'];
+    const strict = JSON.parse(runCli('align', ...train, join(work, 'strict.csv'),
+      '--strict', '--evidence', ...checks, ...limits));
+    assert.equal(strict.audit.status, 'passed');
+    const scope = ['examples/nominal-model.json', ...checks, '--training', ...train,
+      '--events', 'examples/device.csv', '--independent', ...limits];
+    const audit = JSON.parse(runCli('audit', ...scope));
+    assert.equal(audit.training_checked, true);
+    assert.equal(audit.events.passed, 1);
+    const point = JSON.parse(runCli('explain', ...scope, '--event', '1')).event;
+    assert.equal(point.left.pulse_id, 'm3');
+    assert.equal(point.right.pulse_id, 'm4');
+    assert.ok(Math.abs(point.bounds.worst_error_ms - 0.3535) < 1e-8);
+    const diff = JSON.parse(runCli('diff', 'examples/shifted-model.json', ...scope));
+    assert.equal(diff.newly_passed, 1);
+    assert.ok(Math.abs(diff.max_abs_shift_ms - 4) < 1e-8);
+    const probe = JSON.parse(runCli('probe-edges', 'examples/edge-reference.csv',
+      'examples/edge-device.csv', '--max-rate-ppm', '50', '--anchor-error-ms', '5'));
+    assert.equal(probe.feasible_count, 7);
+    assert.equal(probe.maximum_count, 1);
+    const sessions = JSON.parse(runCli('align-sessions', 'examples/session-reference.csv',
+      'examples/session-device.csv', join(work, 'sessions.csv')));
+    assert.equal(sessions.sessions.length, 2);
+    const reuse = JSON.parse(runCli('apply', 'examples/nominal-model.json', 'examples/measurements.csv',
+      join(work, 'reused.csv'), '--strict', '--evidence', ...checks, '--training', ...train, ...limits));
+    assert.equal(reuse.applied_rows, 3);
+    assert.equal(reuse.audit.events.passed, 3);
+    const blocked = join(work, 'blocked.csv');
+    const gap = JSON.parse(runExpecting(4, 'apply', 'examples/nominal-model.json', 'examples/device.csv',
+      blocked, '--strict', '--evidence', ...checks, '--training', ...train, ...limits));
+    assert.equal(gap.audit.events.insufficient, 2);
+    assert.equal(gap.audit.events.first_issue.label, 'p7');
+    assert.equal(existsSync(blocked), false);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -115,4 +155,4 @@ for (const file of markdownFiles) {
 }
 const optionCount = checkOptionsDocumented();
 checkQuickStartCommands();
-console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 6 CLI flows.`);
+console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 14 CLI flows.`);
