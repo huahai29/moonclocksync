@@ -30,3 +30,36 @@ fn gate_passed(status : @clock.AuditStatus) -> Bool {
   }
   false
 }
+
+///|
+fn load_sessions(path : String) -> @clock.SessionLog raise @clock.ClockError {
+  @clock.read_session_log(read_text(path), source=path)
+}
+
+///|
+fn run_sessions(
+  reference : String,
+  device : String,
+  output : String,
+  options : CommandOptions,
+) -> Json raise @clock.ClockError {
+  let evidence = match options.evidence {
+    Some((r, d)) => Some((load_sessions(r), load_sessions(d)))
+    None => None
+  }
+  let result = @clock.align_sessions(
+    load_sessions(reference),
+    load_sessions(device),
+    mode=options.mode,
+    options=options.calibration,
+    policy?=options.strict,
+    evidence?,
+  )
+  if result.report.status is Some(status) {
+    ignore(gate_passed(status))
+  }
+  if result.timeline_csv is Some(csv) {
+    publish_csv(output, csv, options.portable_output)
+  }
+  Json(result.report)
+}

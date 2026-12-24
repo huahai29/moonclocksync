@@ -29,7 +29,12 @@ pub fn read_edge_log(
   input : String,
   source~ : String = "edge log",
 ) -> EdgeTrace raise ClockError {
-  let table = read_csv_table(input, source, ["device_time_s", "kind", "event"])
+  let table = read_csv_table(input, source, [
+    "device_time_s", "kind", "event", "session_id",
+  ])
+  if table.columns.contains("session_id") {
+    raise InvalidInput(source, "Process unnumbered pulse sessions separately")
+  }
   guard table.columns.get("device_time_s") is Some(time_col) else {
     raise InvalidInput(source, "Edge CSV requires device_time_s")
   }

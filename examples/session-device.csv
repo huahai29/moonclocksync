@@ -1,0 +1,9 @@
+session_id,pulse_id,device_time_s,event
+start,P0,0,
+start,P1,1,
+start,,1.25,current rise
+start,P2,2,
+restart,P0,0,
+restart,P1,1,
+restart,,1.25,current rise
+restart,P2,2,

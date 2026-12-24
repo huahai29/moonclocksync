@@ -101,8 +101,10 @@ fn with_generator(report : Json) -> Json {
 let usage : String =
   #|MoonClockSync
   #|  align REFERENCE.csv DEVICE.csv NEW_TIMELINE.csv [--piecewise|--auto]
+  #|  align-sessions REFERENCE.csv DEVICE.csv NEW_TIMELINE.csv [--piecewise|--auto]
   #|  verify REFERENCE.csv DEVICE.csv
   #|  match-edges REFERENCE.csv DEVICE.csv ANCHORS.csv TOLERANCE_MS
+  #|  probe-edges REFERENCE.csv DEVICE.csv [ANCHORS.csv] --max-rate-ppm NUMBER [--min-shared N] [--anchor-error-ms NUMBER]
   #|  verify-edges REFERENCE.csv DEVICE.csv ANCHORS.csv TOLERANCE_MS
   #|  align-edges REFERENCE.csv DEVICE.csv ANCHORS.csv TOLERANCE_MS NEW_TIMELINE.csv [--piecewise|--auto]
   #|  apply MODEL.json DEVICE.csv NEW_TIMELINE.csv
@@ -121,6 +123,7 @@ priv struct CommandOptions {
   max_error_ms : Double?
   portable_output : Bool
   strict : @clock.AuditPolicy?
+  probe : @clock.AuditPolicy?
   evidence : (String, String)?
 }
 
@@ -162,7 +165,9 @@ fn parse_options(
   let accepts_edge = command == "match-edges" ||
     command == "align-edges" ||
     command == "verify-edges"
-  let accepts_mode = command == "align" || command == "align-edges"
+  let accepts_mode = command == "align" ||
+    command == "align-edges" ||
+    command == "align-sessions"
   let accepts_config = accepts_mode ||
     command == "verify" ||
     command == "verify-edges"
@@ -179,6 +184,7 @@ fn parse_options(
   let mut evidence = None
   let mut needs_strict = false
   let accepts_audit = accepts_mode || command == "check-model"
+  let probe = command == "probe-edges"
   let mut options = true
   let mut i = 0
   while i < args.length() {
@@ -233,7 +239,8 @@ fn parse_options(
       | "--min-coverage"
       | "--min-span-s"
       | "--max-gap-s"
-      | "--anchor-error-ms" if accepts_audit => {
+      | "--anchor-error-ms" if accepts_audit ||
+        (probe && (arg == "--min-shared" || arg == "--anchor-error-ms")) => {
         guard i < args.length() else {
           raise @clock.InvalidInput(arg, "Missing option value")
         }
@@ -249,7 +256,7 @@ fn parse_options(
         i += 1
       }
       "--max-rate-ppm" | "--extrapolate-s" if accepts_edge ||
-        (accepts_audit && arg == "--max-rate-ppm") => {
+        ((accepts_audit || probe) && arg == "--max-rate-ppm") => {
         guard i < args.length() else {
           raise @clock.InvalidInput(arg, "Missing option value")
         }
@@ -268,7 +275,9 @@ fn parse_options(
       _ => raise @clock.InvalidInput(arg, "Unsupported option for \{command}")
     }
   }
-  if (needs_strict || (accepts_mode && max_error_ms is Some(_))) && !strict {
+  if (needs_strict || (accepts_mode && max_error_ms is Some(_))) &&
+    !strict &&
+    !probe {
     raise @clock.InvalidInput(command, "Audit options require --strict")
   }
   let strict = if strict {
@@ -287,6 +296,11 @@ fn parse_options(
     max_error_ms,
     portable_output,
     strict,
+    probe: if probe {
+      Some(gates)
+    } else {
+      None
+    },
     evidence,
   }
 }
@@ -300,6 +314,15 @@ fn write_timeline(
   portable : Bool,
 ) -> Unit raise @clock.ClockError {
   let csv = @clock.timeline_csv(reference, device, model)
+  publish_csv(output, csv, portable)
+}
+
+///|
+fn publish_csv(
+  output : String,
+  csv : String,
+  portable : Bool,
+) -> Unit raise @clock.ClockError {
   let error = write_new(output, csv, portable)
   guard error.is_empty() else { raise @clock.InvalidInput(output, error) }
 }
@@ -386,6 +409,8 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
   let report : Json = match (command, options.paths) {
     ("align", [reference, device, output]) =>
       align(load(reference), load(device), output, options)
+    ("align-sessions", [reference, device, output]) =>
+      run_sessions(reference, device, output, options)
     ("verify", [reference, device]) =>
       Json(
         @clock.verify_configured(
@@ -394,6 +419,26 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
           options.calibration,
         ),
       )
+    ("probe-edges", [reference, device, .. files]) if files.length() <= 1 => {
+      guard options.probe is Some(policy) && policy.max_rate_ppm is Some(ppm) else {
+        raise @clock.InvalidInput(command, "Expected --max-rate-ppm")
+      }
+      let required = if files.length() == 1 {
+        @clock.read_pulse_anchors(read_text(files[0]), source=files[0])
+      } else {
+        []
+      }
+      Json(
+        @clock.probe_edges(
+          @clock.read_edge_log(read_text(reference), source=reference),
+          @clock.read_edge_log(read_text(device), source=device),
+          ppm,
+          min_shared=policy.min_shared,
+          anchor_error_ms=policy.anchor_error_ms,
+          required~,
+        ),
+      )
+    }
     ("match-edges", [reference, device, anchors, tolerance]) =>
       Json(
         match_edge_files(reference, device, anchors, tolerance, options).report,

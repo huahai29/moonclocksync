@@ -103,6 +103,75 @@ class CliTest(unittest.TestCase):
         self.assertEqual(good["audit"]["status"], "passed")
         self.assertTrue(out.is_file())
 
+    def test_strict_event_bounds_are_local_and_block_uncovered_exports(self):
+        cols = ["pulse_id", "device_time_s", "event"]
+        train = [(f"T{i}", i, "") for i in (5, 10, 95)]
+        checks = [(f"M{i}", i, "") for i in (0, 1, 2, 100, 101, 102)]
+        ref = self.emit("ref.csv", cols, train)
+        dev = self.emit("dev.csv", cols, train + [("", 51, "middle")])
+        er = self.emit("er.csv", cols, checks)
+        ed = self.emit("ed.csv", cols, checks)
+        output = self.work / "bounded.csv"
+        args = ["align", ref, dev, output, "--portable-output", "--strict",
+                "--max-error-ms", "1", "--evidence", er, ed]
+        denied = self.json_cli(*args, "--max-rate-ppm", "50", status=4)["audit"]
+        self.assertEqual(denied["events"]["insufficient"], 1)
+        self.assertAlmostEqual(denied["events"]["worst"]["bounds"]["worst_error_ms"], 2.45)
+        self.assertFalse(output.exists())
+        missing = self.json_cli(*args, status=4)["audit"]
+        self.assertIn("rate_bound_missing", missing["reasons"])
+        self.emit("dev.csv", cols, train + [("", 3, "near"), ("", 22, "boundary")])
+        passed = self.json_cli(*args, "--max-rate-ppm", "50")["audit"]
+        self.assertEqual(passed["events"]["passed"], 2)
+        self.assertEqual(passed["events"]["worst"]["bounds"]["worst_error_ms"], 1)
+        self.assertTrue(output.exists())
+
+    def test_session_scoped_alignment_reuses_ids_but_never_the_wrong_model(self):
+        fields = ["session_id", "pulse_id", "device_time_s", "event"]
+        ref, dev, check_r, check_d = [], [], [], []
+        for s, start in [("before", 0), ("after,reset", 118)]:
+            for i in (0, 1, 2):
+                ref.append((s, i, start + i, ""))
+                dev.append((s, i, i, ""))
+                check_r.append((s, f"check-{i}", start + i + .5, ""))
+                check_d.append((s, f"check-{i}", i + .5, ""))
+            dev.append((s, "", 1.25, "same clock reading"))
+        r = self.emit("sessions-r.csv", fields, ref)
+        d = self.emit("sessions-d.csv", fields, reversed(dev))
+        er = self.emit("sessions-er.csv", fields, check_r)
+        ed = self.emit("sessions-ed.csv", fields, check_d)
+        out = self.work / "timeline.csv"
+        args = ["align-sessions", r, d, out, "--portable-output", "--strict",
+                "--evidence", er, ed, "--max-rate-ppm", "50", "--max-error-ms", "1"]
+        bad_row = check_d[-1]
+        self.emit("sessions-ed.csv", fields, check_d[:-1] + [(bad_row[0], bad_row[1], 10, "")])
+        self.assertEqual(self.json_cli(*args, status=3)["status"], "exceeded")
+        self.assertFalse(out.exists())
+        self.emit("sessions-ed.csv", fields, check_d)
+        result = self.json_cli(*args)
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(len(result["sessions"]), 2)
+        with out.open(encoding="utf8", newline="") as stream:
+            events = [(row["session_id"], float(row["aligned_time_s"]))
+                      for row in csv.DictReader(stream) if row["event"]]
+        self.assertEqual(events, [("before", 1.25), ("after,reset", 119.25)])
+
+    def test_probe_edges_reports_competing_complete_assignments_and_respects_known_ids(self):
+        ref = self.emit("ref.csv", ["device_time_s"], [(i,) for i in range(4)])
+        dev = self.emit("dev.csv", ["device_time_s"], [(i,) for i in range(1, 4)])
+        opts = ["probe-edges", ref, dev, "--max-rate-ppm", "0", "--min-shared", "3"]
+        result = self.json_cli(*opts)
+        self.assertEqual(result["status"], "ambiguous")
+        self.assertEqual(result["feasible_count"], 2)
+        self.assertEqual(result["maximum_count"], 2)
+        self.assertEqual([result[key][0]["reference_pulse"] for key in ("witness", "alternative")], [1, 2])
+        known = self.emit("known.csv", ["reference_pulse", "device_pulse"], [(2, 1)])
+        self.assertEqual(self.json_cli(*opts, known)["status"], "unique")
+        self.emit("known.csv", ["reference_pulse", "device_pulse"], [(4, 1)])
+        self.assertEqual(self.json_cli(*opts, known)["status"], "impossible")
+        self.emit("ref.csv", ["device_time_s"], [(i,) for i in range(11)])
+        self.run_cli(*opts, status=2)
+
     def test_version_and_invalid_options(self):
         version = self.run_cli("--version").stdout.strip()
         module = (ROOT / "moon.mod").read_text(encoding="utf-8")

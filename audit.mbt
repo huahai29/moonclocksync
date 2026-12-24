@@ -105,6 +105,7 @@ pub struct AuditReport {
   check : ModelCheck?
   continuity : ClockContinuity
   training_continuity : ClockContinuity?
+  events : EventSummary
 }
 
 ///|
@@ -178,6 +179,25 @@ pub fn audit_model(
   policy : AuditPolicy,
   training? : (Array[Event], Array[Event]),
 ) -> AuditReport raise ClockError {
+  let events = match training {
+    Some((_, rows)) => rows
+    None => device
+  }
+  audit_events(model, reference, device, events, policy, training?).report
+}
+
+///|
+/// Assess each ordinary event in input order against all independent markers.
+/// Marker rows in the event stream are ignored, never reused as evidence.
+pub fn audit_events(
+  model : ClockModel,
+  reference : Array[Event],
+  device : Array[Event],
+  events : Array[Event],
+  policy : AuditPolicy,
+  training? : (Array[Event], Array[Event]),
+  session_id? : String,
+) -> AuditedEvents raise ClockError {
   validate_model(model)
   policy.validate()
   let matched = pair_logs(reference, device)
@@ -243,12 +263,39 @@ pub fn audit_model(
   } else {
     None
   }
-  let status : AuditStatus = if exceeded {
+  let assessments = assess_events(
+    model,
+    matched.pairs,
+    events,
+    policy,
+    reasons,
+    session_id,
+  )
+  let summary = summarize_events(assessments)
+  if summary.exceeded > 0 {
+    reasons.push("event_limit_exceeded")
+  }
+  if summary.insufficient > 0 {
+    reasons.push("unverified_events")
+  }
+  let status : AuditStatus = if exceeded || summary.exceeded > 0 {
     Exceeded
   } else if !reasons.is_empty() {
     Insufficient
   } else {
     Passed
   }
-  { status, reasons, policy, support, check, continuity, training_continuity, }
+  {
+    report: {
+      status,
+      reasons,
+      policy,
+      support,
+      check,
+      continuity,
+      training_continuity,
+      events: summary,
+    },
+    events: assessments,
+  }
 }

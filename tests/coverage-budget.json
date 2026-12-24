@@ -11,11 +11,15 @@
     "csv.mbt": 2,
     "edge_log.mbt": 0,
     "edge_matching.mbt": 2,
+    "event_bounds.mbt": 2,
+    "exact_clock.mbt": 1,
     "log.mbt": 0,
     "model.mbt": 0,
     "model_check.mbt": 0,
     "options.mbt": 1,
+    "pairing_search.mbt": 1,
     "piecewise.mbt": 2,
+    "sessions.mbt": 1,
     "verification.mbt": 13,
     "version.mbt": 0
   }

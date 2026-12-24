@@ -352,6 +352,37 @@ def verify_strict_support(work: Path) -> None:
     }
 
 
+def verify_exact_event_bounds(work: Path) -> None:
+    # No sweep: intersect constraints from *all* markers at the requested
+    # timestamp using exact rationals for the binary64 values supplied.
+    identity = work / "identity.json"
+    identity.write_text('{"device_origin_s":0,"reference_origin_s":0,"rate":1}', encoding="ascii")
+    for epoch in (0, 1_700_000_000, -1_700_000_000):
+        d = [epoch + x for x in (0, 2, 20, 40, 101)]
+        r = [t + delta / 65536 for t, delta in zip(d, (1, -2, 3, 4, 0))]
+        x = epoch + 3.25
+        cols = ["pulse_id", "device_time_s", "event"]
+        ref = write_csv(work / "bound-r.csv", cols, [(i, t, "") for i, t in enumerate(r)])
+        dev = write_csv(work / "bound-d.csv", cols, [(i, t, "") for i, t in enumerate(d)] + [("", x, "q")])
+        result = json.loads(run_cli("check-model", identity, ref, dev, "--strict", "--independent",
+                                    "--max-error-ms", "1", "--max-rate-ppm", "50", "--anchor-error-ms", ".125"))
+        bound = result["events"]["worst"]["bounds"]
+        offsets = [Fraction(t) - s for t, s in zip(r, d)]
+        widths = [abs(Fraction(x) - s) * Fraction(50, 1_000_000) + Fraction(1, 8000) for s in d]
+        low = max(o-w for o, w in zip(offsets, widths))
+        high = min(o+w for o, w in zip(offsets, widths))
+        exact_values = [
+            ("earliest_s", Fraction(x) + low, False),
+            ("latest_s", Fraction(x) + high, True),
+            ("worst_error_ms", 1000*max(-low, high), True),
+            ("best_error_ms", 1000*max(low, -high, 0), False),
+        ]
+        for field, exact, up in exact_values:
+            actual = float(bound[field])
+            gap = (Fraction(actual)-exact) * (1 if up else -1)
+            assert 0 <= gap <= 2*Fraction(math.ulp(actual)), (field, actual, exact)
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="moonclocksync-oracle-") as temp_dir:
         work = Path(temp_dir)
@@ -361,6 +392,7 @@ def main() -> None:
         verify_uneven_windows(work)
         verify_edge_matching(work)
         verify_strict_support(work)
+        verify_exact_event_bounds(work)
     print("Oracle checks passed: examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges.")
 
 

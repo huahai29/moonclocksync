@@ -13,10 +13,23 @@ MoonClockSync 用于在测试结束后离线对齐两台设备的日志。以控
 普通命令保留原来的校准和导出流程。需要阻止错误结果写入时，使用 `--strict`，给出误差上限和**未参与配对、筛选、拟合或选模**的独立标记。独立标记必须有可靠的 `pulse_id`。每对标记都要通过，不剔除验收点。
 
 ```sh
-moon run --target js cmd/main -- align examples/reference.csv examples/device.csv verified.csv --strict --evidence examples/check-reference.csv examples/check-device.csv --max-error-ms 3
+moon run --target js cmd/main -- align examples/reference.csv examples/device.csv verified.csv --strict --evidence examples/audit-reference.csv examples/audit-device.csv --max-error-ms 1 --max-rate-ppm 100 --anchor-error-ms 0.05
 ```
 
 退出码 `0` 表示通过，`3` 表示超限，`4` 表示证据不足，`2` 表示输入或执行错误。严格对齐只在通过后写入新文件。验收脉冲数量、双方覆盖比例、时间跨度、最大间隔和时钟连续性均可核查，见[接口契约](docs/接口契约.md)。
+
+在这个例子中，设备事件位于第 3 和第 4 个验收标记之间。按给定的连续时基、相对速率和测量误差假设，最坏误差约为 0.354 ms。若缺少速率上限，有普通事件的严格验收会返回 `4`。请根据设备规格或独立测量设置参数。
+
+## 设备重启与脉冲歧义
+
+同一台设备重启后可能再次读到相同的时间。两份 CSV 给每条记录填写 `session_id`，在每段内分别用至少三个共有脉冲拟合，所有段使用同一参考时基。下面两次 `1.25 s` 分别对齐到 `1.25 s` 和 `119.25 s`。
+
+```sh
+moon run --target js cmd/main -- align-sessions examples/session-reference.csv examples/session-device.csv sessions.csv
+moon run --target js cmd/main -- probe-edges examples/edge-reference.csv examples/edge-device.csv --max-rate-ppm 50 --anchor-error-ms 5 --min-shared 3
+```
+
+`probe-edges` 为每侧最多 10 个脉冲穷举满足速率与测量误差约束的配对。可追加一个已确认的锚点 CSV。检查 `feasible_count`、`maximum_count`、`witness` 和 `alternative`，判断观测能否唯一确定对应关系。长录制继续使用 `match-edges`。
 
 ## 语言分工与模块
 
@@ -33,6 +46,8 @@ moon run --target js cmd/main -- align examples/reference.csv examples/device.cs
 | 分段与选型 | 等时窗口中位数节点、模型校验/反演、自动选型、四组留出验证 | `piecewise.mbt`、`model.mbt`、`automatic.mbt`、`verification.mbt` |
 | 模型验收 | 用新脉冲检查已有模型，定位误差最大的脉冲和超限数量 | `model_check.mbt` |
 | 严格验收 | 证据覆盖、重用检查、时基中断和相邻周期错位提示 | `audit.mbt`、`continuity.mbt`、`phase.mbt` |
+| 逐事件判定 | 约束传播、最坏误差、精确整数比较 | `event_bounds.mbt`、`exact_clock.mbt` |
+| 多时段与小规模搜索 | 按会话校准与穷举配对 | `sessions.mbt`、`pairing_search.mbt` |
 | 无编号配对 | 脉冲沿日志解析、区间滑窗配对、迭代细化与有界外推 | `edge_log.mbt`、`edge_matching.mbt` |
 | 配置与版本 | 校准选项解析/校验、单一版本与源码指纹 | `options.mbt`、`version.mbt` |
 | 宿主与示例 | Node.js CLI 入口、纯 MoonBit 库示例 | `cmd/main/`、`examples/library/` |
