@@ -10,6 +10,7 @@
     "edge_matching.mbt": 2,
     "log.mbt": 0,
     "model.mbt": 0,
+    "model_check.mbt": 0,
     "options.mbt": 1,
     "piecewise.mbt": 2,
     "verification.mbt": 13,

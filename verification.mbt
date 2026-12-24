@@ -198,71 +198,63 @@ fn walk_outward(
   fit : ScreenedFit,
   piecewise : ClockModel?,
   tolerance_s : Double,
-  screened_ids : Map[String, Bool]?,
 ) -> Double {
-  if side_pairs.is_empty() {
-    return 0.0
-  }
-  guard screened_ids is Some(ids) else {
-    let mut max_dist = 0.0
-    for pair in side_pairs {
-      let dist = (pair.device_s - anchor.device_s).abs()
-      if dist.is_finite() && best_residual(fit, piecewise, pair) <= tolerance_s {
-        max_dist = max_dist.max(dist)
-      }
-    }
-    return max_dist
-  }
-  let clean_side = side_pairs.filter(pair => ids.contains(pair.id))
   let accepted : Array[Pair] = [anchor]
   let mut prev = anchor
   let mut fast_rate = anchor_rate
   let mut last_dt : Double? = None
   let mut max_dist = 0.0
-  for i, pair in clean_side.iter2() {
+  for i, pair in side_pairs.iter2() {
     let dist = (pair.device_s - anchor.device_s).abs()
     let dt = pair.device_s - prev.device_s
     let dr = pair.reference_s - prev.reference_s
-    if !(dist.is_finite() && dt.is_finite() && dr.is_finite()) {
-      continue
+    if !(dist.is_finite() && dt.is_finite() && dr.is_finite()) ||
+      dt == 0.0 ||
+      dr == 0.0 ||
+      (dt < 0.0) != (dr < 0.0) {
+      break
     }
     let is_gap = match last_dt {
       None => true
       Some(prev_dt) => dt.abs() > 2.0 * prev_dt.abs()
     }
-    let mut used_bridge_rate : Double? = None
-    let continuous = if !is_gap && (dr - fast_rate * dt).abs() <= tolerance_s {
-      true
-    } else {
+    // Subtracting two timestamps can round a bridge at the cutoff upward.
+    let scale = pair.reference_s
+      .abs()
+      .max(prev.reference_s.abs())
+      .max(pair.device_s.abs())
+      .max(prev.device_s.abs())
+    let accepted_s = inclusive_limit(tolerance_s, scale)
+    if is_gap || (dr - fast_rate * dt).abs() > accepted_s {
       let prev_rate = if accepted.length() >= 6 {
         boundary_tangent(accepted[:], false, anchor_rate)
       } else {
         anchor_rate
       }
-      let next_rate = boundary_tangent(clean_side[i:], true, prev_rate)
+      let next_rate = boundary_tangent(side_pairs[i:], true, prev_rate)
       let bridge_err = (dr - 0.5 * (prev_rate + next_rate) * dt).abs()
-      used_bridge_rate = Some(next_rate)
-      bridge_err <= tolerance_s && (next_rate - prev_rate).abs() <= 0.001
-    }
-    let residual = best_residual(fit, piecewise, pair)
-    if continuous && residual <= tolerance_s.max(0.0005 * dist) {
-      accepted.push(pair)
-      prev = pair
-      last_dt = Some(dt)
-      max_dist = max_dist.max(dist)
-      if used_bridge_rate is Some(rate) {
-        fast_rate = rate
-      } else if accepted.length() >= 9 {
-        let base = accepted[accepted.length() - 9]
-        let span_d = pair.device_s - base.device_s
-        let span_r = pair.reference_s - base.reference_s
-        if span_d != 0.0 {
-          let slope = span_r / span_d
-          if slope.is_finite() && slope > 0.0 {
-            fast_rate = slope
-          }
-        }
+      // A later pulse can line up again after a clock step. It cannot certify
+      // continuity across a bridge that has already failed.
+      if !(bridge_err <= accepted_s && (next_rate - prev_rate).abs() <= 0.001) {
+        break
       }
+      fast_rate = next_rate
+    } else if accepted.length() >= 8 {
+      let base = accepted[accepted.length() - 8]
+      let slope = (pair.reference_s - base.reference_s) /
+        (pair.device_s - base.device_s)
+      if slope.is_finite() && slope > 0.0 {
+        fast_rate = slope
+      }
+    }
+    // The model can have a small bias at the training boundary. Track the
+    // continuous clock separately from the distance supported by its residual.
+    accepted.push(pair)
+    prev = pair
+    last_dt = Some(dt)
+    if best_residual(fit, piecewise, pair) <=
+      inclusive_limit(tolerance_s.max(0.0005 * dist), scale) {
+      max_dist = dist
     }
   }
   max_dist
@@ -290,32 +282,52 @@ fn tested_distances(
   let first_ref = first_pair.reference_s
   let last_ref = last_pair.reference_s
   let tolerance_s = fit.cutoff_ms.unwrap_or(options.outlier_floor_ms) / 1_000.0
-  let combined = fit.inliers.copy()
-  for pair in test_set {
-    combined.push(pair)
+  // The two exterior folds are already ordered. Only mixed folds need a sort.
+  let combined = if compare_pairs(test_set[test_set.length() - 1], first_pair) <
+    0 {
+    test_set + fit.inliers
+  } else if compare_pairs(last_pair, test_set[0]) < 0 {
+    fit.inliers + test_set
+  } else {
+    let all = fit.inliers + test_set
+    all.sort_by(compare_pairs)
+    all
   }
-  combined.sort_by((a, b) => a.reference_s.compare(b.reference_s))
-  let screened_ids : Map[String, Bool]? = try {
-    let (inliers, _, _) = screen_pairs(combined, options)
-    let ids : Map[String, Bool] = Map([])
-    for pair in inliers {
-      ids.set(pair.id, true)
-    }
-    Some(ids)
-  } catch {
-    CalibrationError(_) | InvalidInput(_, _) => None
+  let (clean, _, _) = screen_pairs(combined, options) catch {
+    CalibrationError(_) | InvalidInput(_, _) => return (0.0, 0.0)
   }
   let before_pairs : Array[Pair] = []
   let after_pairs : Array[Pair] = []
-  for pair in test_set {
-    if pair.device_s < first && pair.reference_s < first_ref {
+  // Merge the sorted subsequence back into the observations. Three consecutive
+  // failed observations could describe a separate clock segment. Do not let
+  // removing all of them turn a measured discontinuity into an empty gap.
+  let mut kept = 0
+  let mut skipped = 0
+  for pair in combined {
+    let usable = kept < clean.length() && clean[kept].id == pair.id
+    if usable {
+      kept += 1
+    }
+    if pair.reference_s >= first_ref && pair.reference_s <= last_ref {
+      skipped = 0
+    } else if usable && pair.device_s < first && pair.reference_s < first_ref {
       before_pairs.push(pair)
-    } else if pair.device_s > last && pair.reference_s > last_ref {
+      skipped = 0
+    } else if usable && pair.device_s > last && pair.reference_s > last_ref {
       after_pairs.push(pair)
+      skipped = 0
+    } else {
+      skipped += 1
+      if skipped == 3 {
+        if pair.reference_s < first_ref {
+          before_pairs.clear()
+        } else {
+          break
+        }
+      }
     }
   }
-  before_pairs.sort_by((a, b) => b.device_s.compare(a.device_s))
-  after_pairs.sort_by((a, b) => a.device_s.compare(b.device_s))
+  before_pairs.rev_in_place()
   let before_s = walk_outward(
     first_pair,
     boundary_tangent(fit.inliers[:], true, fit.linear.rate),
@@ -323,7 +335,6 @@ fn tested_distances(
     fit,
     piecewise,
     tolerance_s,
-    screened_ids,
   )
   let after_s = walk_outward(
     last_pair,
@@ -332,7 +343,6 @@ fn tested_distances(
     fit,
     piecewise,
     tolerance_s,
-    screened_ids,
   )
   (before_s, after_s)
 }

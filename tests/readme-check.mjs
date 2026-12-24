@@ -71,6 +71,12 @@ function checkQuickStartCommands() {
     const appliedOut = join(work, 'converted.csv');
     const applied = JSON.parse(runCli('apply', reportPath, 'examples/device.csv', appliedOut));
     assert.equal(applied.applied_rows, 11);
+    const checked = JSON.parse(
+      runCli('check-model', reportPath, 'examples/check-reference.csv', 'examples/check-device.csv', '--max-error-ms', '3'),
+    );
+    assert.equal(checked.passed, true);
+    assert.equal(checked.worst_pulse.pulse_id, 'v4');
+    assert.ok(Math.abs(checked.worst_pulse.signed_error_ms + 3) < 1e-9);
 
     const edges = JSON.parse(
       runCli('match-edges', 'examples/edge-reference.csv', 'examples/edge-device.csv', 'examples/edge-anchors.csv', '5'),
@@ -109,4 +115,4 @@ for (const file of markdownFiles) {
 }
 const optionCount = checkOptionsDocumented();
 checkQuickStartCommands();
-console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 5 CLI flows.`);
+console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 6 CLI flows.`);

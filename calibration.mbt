@@ -5,6 +5,16 @@ pub(all) suberror ClockError {
 }
 
 ///|
+const DOUBLE_EPSILON : Double = 2.220446049250313e-16
+
+///|
+// Compare closed limits after subtracting timestamps. Allow a few rounding
+// operations, capped at one billionth of the limit. A zero limit stays exact.
+fn inclusive_limit(limit : Double, scale : Double) -> Double {
+  limit + (scale * (4.0 * DOUBLE_EPSILON)).min(limit * 1.0e-9)
+}
+
+///|
 /// A centered affine transform with an optional piecewise residual correction.
 #derive(ToJson)
 pub struct ClockModel {
@@ -19,19 +29,20 @@ pub struct ClockModel {
 ///|
 pub fn ClockModel::apply(self : ClockModel, time_s : Double) -> Double {
   let knots = self.correction_knots
-  if !knots.is_empty() {
-    let first = knots[0]
-    let last = knots[knots.length() - 1]
-    if time_s < first.device_time_s && self.start_rate is Some(rate) {
-      return knot_image(self, first) + (time_s - first.device_time_s) * rate
-    }
-    if time_s > last.device_time_s && self.end_rate is Some(rate) {
-      return knot_image(self, last) + (time_s - last.device_time_s) * rate
-    }
+  if knots.is_empty() {
+    return self.reference_origin_s + (time_s - self.device_origin_s) * self.rate
   }
-  self.reference_origin_s +
-  (time_s - self.device_origin_s) * self.rate +
-  interpolate_correction(self.correction_knots, time_s)
+  let first = knots[0]
+  let last = knots[knots.length() - 1]
+  if time_s <= first.device_time_s {
+    return knot_image(self, first) +
+      (time_s - first.device_time_s) * self.start_rate.unwrap_or(self.rate)
+  }
+  if time_s >= last.device_time_s {
+    return knot_image(self, last) +
+      (time_s - last.device_time_s) * self.end_rate.unwrap_or(self.rate)
+  }
+  interpolate_time(self, time_s)
 }
 
 ///|
@@ -62,6 +73,18 @@ priv struct MatchedPulses {
   pairs : Array[Pair]
   reference_only : Int32
   device_only : Int32
+}
+
+///|
+// Equal reference times can occur before anomaly screening. Keep fold membership
+// independent of the order in which the two CSV files were read.
+fn compare_pairs(a : Pair, b : Pair) -> Int32 {
+  let by_reference = a.reference_s.compare(b.reference_s)
+  if by_reference != 0 {
+    by_reference
+  } else {
+    a.id.compare(b.id)
+  }
 }
 
 ///|
@@ -101,7 +124,7 @@ fn pair_logs(
       None => device_only += 1
     }
   }
-  pairs.sort_by((a, b) => a.reference_s.compare(b.reference_s))
+  pairs.sort_by(compare_pairs)
   { pairs, reference_only: by_id.length() - pairs.length(), device_only, }
 }
 
@@ -164,22 +187,18 @@ fn linear_fit(pairs : Array[Pair]) -> ClockModel raise ClockError {
 }
 
 ///|
-fn local_residual(
+fn residual_estimates(
   pairs : Array[Pair],
   residuals : Array[Double],
   i : Int32,
-  center : Double,
-) -> Double {
-  if pairs.length() < 7 {
-    return center
-  }
-  // Pair six adjacent neighbours into three independent estimates. Each
-  // neighbour influences just one estimate, including at either boundary.
-  let first = (i - 3).max(0).min(pairs.length() - 7)
+  radius : Int32,
+) -> Array[Double] {
+  // Each neighbour influences just one estimate, including at either boundary.
+  let first = (i - radius).max(0).min(pairs.length() - 2 * radius - 1)
   let estimates : Array[Double] = []
-  for j in 0..<3 {
+  for j in 0..<radius {
     let a = first + j
-    let b = first + j + 3
+    let b = first + j + radius
     let a = if a >= i { a + 1 } else { a }
     let b = if b >= i { b + 1 } else { b }
     let span = pairs[b].reference_s - pairs[a].reference_s
@@ -197,10 +216,142 @@ fn local_residual(
       }
     }
   }
-  if estimates.length() >= 2 {
-    median_in_place(estimates)
+  estimates
+}
+
+///|
+fn supported_trend(
+  pairs : Array[Pair],
+  residuals : Array[Double],
+  i : Int32,
+  radius : Int32,
+  limit : Double,
+) -> Double? {
+  // A shifted block leaves the short slopes inside it intact. Estimate
+  // the local rate first, then give every other pulse one vote for the
+  // intercept. Pairing distant neighbours instead can spoil two votes for
+  // each bad timestamp, especially when the window is one-sided.
+  let mut first = (i - radius).max(0).min(pairs.length() - 2 * radius - 1)
+  let mut last = first + 2 * radius
+  // A single gap longer than all other intervals combined makes a rate
+  // inferred across it unreliable. Only the target's own side may vote.
+  let span = pairs[last].reference_s - pairs[first].reference_s
+  guard span > 0.0 && span.is_finite() else { return None }
+  for j in first..<last {
+    if pairs[j + 1].reference_s - pairs[j].reference_s > span * 0.5 {
+      if j < i {
+        first = j + 1
+      } else {
+        last = j
+      }
+      break
+    }
+  }
+  guard last - first > radius else { return None }
+  let target = pairs[i].reference_s
+  let slopes : Array[Double] = []
+  for a in first..<(last - 2) {
+    let b = a + 3
+    if a == i || b == i {
+      continue
+    }
+    let span = pairs[b].reference_s - pairs[a].reference_s
+    let slope = (residuals[b] - residuals[a]) / span
+    if span > 0.0 && span.is_finite() && slope.is_finite() {
+      slopes.push(slope)
+    }
+  }
+  guard slopes.length() >= radius else { return None }
+  let slope = median_in_place(slopes)
+  let estimates : Array[Double] = []
+  for j in first..<(last + 1) {
+    if j != i {
+      let dt = target - pairs[j].reference_s
+      let projected = residuals[j] + dt * slope
+      if projected.is_finite() {
+        estimates.push(projected)
+      }
+    }
+  }
+  guard estimates.length() > radius else { return None }
+  let trend = median_in_place(estimates)
+  let mut support = 0
+  for estimate in estimates {
+    if (estimate - trend).abs() <= limit * 0.5 {
+      support += 1
+    }
+  }
+  // Require a majority of all 2*radius neighbours, even on invalid inputs.
+  if support > radius {
+    Some(trend)
   } else {
-    center
+    None
+  }
+}
+
+///|
+// A short burst can corrupt two of the three local estimates at a healthy
+// neighbour, while its middle looks locally smooth. Recheck only such clusters.
+fn rescreen_bursts(
+  pairs : Array[Pair],
+  residuals : Array[Double],
+  deviations : Array[Double],
+  center : Double,
+  limit : Double,
+) -> Unit {
+  // At most 126 neighbours per suspect, independent of recording length.
+  let max_radius = ((pairs.length() - 1) / 2).min(63)
+  if max_radius < 5 {
+    return
+  }
+  // On either side of a jump, the local estimates move towards one another.
+  // Their signed deviations can differ by a full cutoff even if neither
+  // exceeds it alone. A smooth bend does not produce that reversal.
+  let suspects : Array[Int32] = []
+  for i, delta in deviations.iter2() {
+    let departure = (delta - center).abs()
+    if departure <= 0.25 * limit {
+      continue
+    }
+    let jump_left = i > 0 && (delta - deviations[i - 1]).abs() > limit
+    let jump_right = i + 1 < deviations.length() &&
+      (delta - deviations[i + 1]).abs() > limit
+    if departure > limit || jump_left || jump_right {
+      suspects.push(i)
+    }
+  }
+  let mut next = 0
+  while next < suspects.length() {
+    let first = suspects[next]
+    let mut last = first
+    next += 1
+    // Bound rechecking by the longest block the widest majority can resolve.
+    let reach = max_radius / 2
+    while next < suspects.length() && suspects[next] - last <= reach {
+      last = suspects[next]
+      next += 1
+    }
+    if first == last {
+      continue
+    }
+    let begin = if first < reach { 0 } else { first }
+    let end = if last + reach >= pairs.length() {
+      pairs.length()
+    } else {
+      last + 1
+    }
+    let radius = (2 * (end - begin) + 1).max(31).min(max_radius)
+    for i in begin..<end {
+      // Start far enough away to see both sides of the plateau. A curve or
+      // gap can make that vote inconclusive, in which case try a shorter span.
+      let mut consensus = supported_trend(pairs, residuals, i, radius, limit)
+      if consensus is None && radius > 15 {
+        consensus = supported_trend(pairs, residuals, i, 15, limit)
+      }
+      if consensus is Some(trend) {
+        deviations[i] = residuals[i] - trend
+      }
+    }
   }
 }
 
@@ -253,7 +404,17 @@ fn screen_pairs(
   }
   let residual_center = median_in_place(residuals.copy())
   let deviations = Array::makei(candidates.length(), i => {
-    residuals[i] - local_residual(candidates, residuals, i, residual_center)
+    let estimates = if candidates.length() >= 7 {
+      residual_estimates(candidates, residuals, i, 3)
+    } else {
+      []
+    }
+    let trend = if estimates.length() >= 2 {
+      median_in_place(estimates)
+    } else {
+      residual_center
+    }
+    residuals[i] - trend
   })
   let finite_deviations = deviations.filter(value => value.is_finite())
   guard finite_deviations.length() >= 3 else {
@@ -272,13 +433,17 @@ fn screen_pairs(
   guard cutoff_ms.is_finite() else {
     raise CalibrationError("Pulse screening cutoff overflowed")
   }
+  let span = candidates[candidates.length() - 1].reference_s -
+    candidates[0].reference_s
+  let accepted = inclusive_limit(limit, span)
+  rescreen_bursts(candidates, residuals, deviations, center, accepted)
   let inliers : Array[Pair] = []
   let rejected : Array[String] = []
   let mut candidate = 0
   for i, pair in pairs.iter2() {
     if candidate < candidate_indices.length() &&
       candidate_indices[candidate] == i {
-      if (deviations[candidate] - center).abs() <= limit {
+      if (deviations[candidate] - center).abs() <= accepted {
         inliers.push(pair)
       } else {
         rejected.push(pair.id)

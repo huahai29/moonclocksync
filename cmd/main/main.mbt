@@ -59,6 +59,10 @@ extern "js" fn write_new(
 extern "js" fn print_error(message : String) -> Unit = "(message) => console.error(message)"
 
 ///|
+// Let Node finish flushing the report, including long pulse IDs, before exit.
+extern "js" fn set_exit_code(code : Int32) -> Unit = "(code) => { process.exitCode = code; }"
+
+///|
 fn read_text(
   path : String,
   limit_mib~ : Int32 = 8,
@@ -102,6 +106,7 @@ let usage : String =
   #|  verify-edges REFERENCE.csv DEVICE.csv ANCHORS.csv TOLERANCE_MS
   #|  align-edges REFERENCE.csv DEVICE.csv ANCHORS.csv TOLERANCE_MS NEW_TIMELINE.csv [--piecewise|--auto]
   #|  apply MODEL.json DEVICE.csv NEW_TIMELINE.csv
+  #|  check-model MODEL.json REFERENCE.csv DEVICE.csv [--max-error-ms NUMBER]
   #|  --version
   #|Options: --config FILE, --max-rate-ppm NUMBER, --refine, --extrapolate-s NUMBER, --portable-output
 
@@ -111,6 +116,7 @@ priv struct CommandOptions {
   calibration : @clock.CalibrationOptions
   mode : @clock.CalibrationMode
   edge : @clock.EdgeMatchingOptions
+  max_error_ms : Double?
   portable_output : Bool
 }
 
@@ -140,6 +146,11 @@ fn read_json(
 }
 
 ///|
+fn load_model(path : String) -> @clock.ClockModel raise @clock.ClockError {
+  @clock.read_clock_model(read_json(path, limit_mib=64))
+}
+
+///|
 fn parse_options(
   command : String,
   args : ArrayView[String],
@@ -157,6 +168,7 @@ fn parse_options(
   let mut mode : @clock.CalibrationMode = Linear
   let mut config = @clock.CalibrationOptions::default()
   let mut edge = @clock.EdgeMatchingOptions::default()
+  let mut max_error_ms = None
   let mut portable_output = false
   let mut options = true
   let mut i = 0
@@ -185,6 +197,13 @@ fn parse_options(
       "--piecewise" if accepts_mode => mode = Piecewise
       "--portable-output" if accepts_output => portable_output = true
       "--refine" if accepts_edge => edge = { ..edge, refine: true, }
+      "--max-error-ms" if command == "check-model" => {
+        guard i < args.length() else {
+          raise @clock.InvalidInput(arg, "Missing option value")
+        }
+        max_error_ms = Some(parse_number(args[i], arg))
+        i += 1
+      }
       "--config" if accepts_config => {
         guard i < args.length() else {
           raise @clock.InvalidInput(arg, "Missing option value")
@@ -207,7 +226,7 @@ fn parse_options(
       _ => raise @clock.InvalidInput(arg, "Unsupported option for \{command}")
     }
   }
-  { paths, calibration: config, mode, edge, portable_output, }
+  { paths, calibration: config, mode, edge, max_error_ms, portable_output, }
 }
 
 ///|
@@ -319,13 +338,25 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
       { "matching": Json(result.report), "calibration": Json(calibration) }
     }
     ("apply", [model_path, device_path, output]) => {
-      let model = @clock.read_clock_model(read_json(model_path, limit_mib=64))
+      let model = load_model(model_path)
       let device = @clock.read_device_log(
         read_text(device_path),
         source=device_path,
       )
       write_timeline([], device, model, output, options.portable_output)
       { "applied_rows": Json(device.length()) }
+    }
+    ("check-model", [model_path, reference, device]) => {
+      let checked = @clock.check_model(
+        load_model(model_path),
+        load(reference),
+        load(device),
+        max_error_ms?=options.max_error_ms,
+      )
+      if checked.passed is Some(false) {
+        set_exit_code(3)
+      }
+      Json(checked)
     }
     _ => raise @clock.InvalidInput("arguments", usage)
   }
@@ -337,11 +368,11 @@ fn main {
   run(@env.args()[2:]) catch {
     @clock.InvalidInput(source, message) => {
       print_error("\{source}: \{message}")
-      @env.exit(2)
+      set_exit_code(2)
     }
     @clock.CalibrationError(message) => {
       print_error(message)
-      @env.exit(2)
+      set_exit_code(2)
     }
   }
 }

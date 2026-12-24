@@ -145,10 +145,13 @@ pub fn timeline_csv(
   }
   events.sort_by((a, b) => {
     let by_time = a.aligned_s.compare(b.aligned_s)
-    if by_time == 0 {
-      a.order.compare(b.order)
-    } else {
+    if by_time != 0 {
       by_time
+    } else if a.source == b.source && a.event.time_s != b.event.time_s {
+      // Distinct device times can round to the same reference timestamp.
+      a.event.time_s.compare(b.event.time_s)
+    } else {
+      a.order.compare(b.order)
     }
   })
   let out = StringBuilder()

@@ -25,6 +25,38 @@ test "version and provenance_json match package metadata format" {
 }
 
 ///|
+test "the library accepts the last legal CSV row and rejects oversized strings" {
+  let input = "device_time_s\n" + "0\n".repeat(100_000)
+  assert_eq(parse_csv(input, "limit").length(), 100_001)
+  assert_true(fails_clock_error(() => ignore(parse_csv(input + "1", "limit"))))
+  let oversized = String::make(8_388_609, 'a')
+  assert_true(fails_clock_error(() => ignore(parse_csv(oversized, "limit"))))
+}
+
+///|
+test "nonfinite spans, extrapolation distances and segment errors fail before export" {
+  let options = CalibrationOptions::default()
+  let pulses = (times : Array[Double]) => {
+    times.map(t => { id: t.to_string(), device_s: t, reference_s: t, })
+  }
+  let huge = pulses([-1.0e308, 0.0, 1.0e308])
+  let model = linear_fit(pulses([0.0, 1.0, 2.0]))
+  assert_true(fails_clock_error(() => ignore(coverage(huge, [], options))))
+  assert_true(
+    fails_clock_error(() => ignore(fit_piecewise(huge, model, options))),
+  )
+  let late = [Event::new(1.0e308, label="far future")]
+  let early = pulses([-1.6e308, -1.4e308, -1.2e308])
+  assert_true(fails_clock_error(() => ignore(coverage(early, late, options))))
+  let regular = pulses(Array::makei(24, i => i.to_double()))
+  assert_true(
+    fails_clock_error(() => {
+      ignore(fit_piecewise(regular, { ..model, rate: 1.0e308, }, options))
+    }),
+  )
+}
+
+///|
 test "public structs with nonfinite timestamps or invalid models are rejected" {
   let nan = 0.0 / 0.0
   let inf = 1.0 / 0.0
@@ -366,7 +398,7 @@ test "remaining numerical boundary guards in CSV, screening, piecewise, coverage
     fails_clock_error(() => ignore(calibrate(reversed_ref, reversed_dev))),
   )
 
-  // calibration.mbt: local_residual falls back to center when neighbor spans are zero
+  // calibration.mbt: fall back to the center when neighbour spans are zero
   let tied_ref = Array::makei(10, i => {
     let t = if i < 7 { 1.0 } else { i.to_double() }
     Event::new(t, pulse_id="t\{i}")

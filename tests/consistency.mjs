@@ -246,6 +246,25 @@ function collect() {
       },
     });
 
+    // 6. Score new pulses with a fixed, serialized model at the exact limit.
+    const exModel = join(work, 'examples-model.json');
+    writeFileSync(exModel, exRawJson, 'utf8');
+    const checkRaw = runCli(
+      'check-model', exModel, 'examples/check-reference.csv', 'examples/check-device.csv', '--max-error-ms', '3',
+    );
+    const checked = JSON.parse(checkRaw);
+    entries.push({
+      name: 'examples-check-model',
+      canonical_sha256: { json: digest(canonicalJson(checked)), csv: null },
+      raw_sha256: { json: digest(normalizeLineEndings(checkRaw)), csv: null },
+      metrics: {
+        matched_pulses: checked.matched_pulses,
+        exceeded_pulses: checked.exceeded_pulses,
+        max_ms: checked.errors.max_ms,
+        worst_id: checked.worst_pulse.pulse_id,
+      },
+    });
+
     const manifest = {
       manifest: 'moonclocksync.consistency.v1',
       platform: process.platform,

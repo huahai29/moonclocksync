@@ -2,8 +2,8 @@
 
 Verifies OLS affine calibration, epoch-scale numerical stability, local MAD
 outlier screening, piecewise knot interpolation & local endpoint rates,
-four-fold holdout error summaries (including exact nearest-rank P95), and
-edge matching against the compiled MoonBit CLI without third-party packages.
+four-fold holdouts, fixed-model checks (including exact nearest-rank P95),
+and edge matching against the compiled MoonBit CLI without third-party packages.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ def run_cli(*args: object) -> str:
 
 def assert_close(actual: float, expected: float, tol: float, label: str) -> None:
     diff = abs(actual - expected)
-    if diff > tol:
+    if not math.isfinite(diff) or diff > tol:
         raise AssertionError(f"{label}: actual={actual!r} expected={expected!r} diff={diff:.3e} > {tol:.3e}")
 
 
@@ -98,6 +98,28 @@ def verify_examples_and_epoch(work: Path) -> None:
     expected_event_t = float(y0 + (Fraction("31.07") - x0) * rate)
     assert_close(float(event_row["aligned_time_s"]), expected_event_t, 1e-12, "examples aligned event")
 
+    # Use the training CSVs' rational OLS above, independently of the serialized model.
+    model_file = work / "example-report.json"
+    model_file.write_text(json.dumps(report), encoding="utf-8")
+    ref_check = ROOT / "examples" / "check-reference.csv"
+    dev_check = ROOT / "examples" / "check-device.csv"
+    with ref_check.open(encoding="utf-8") as handle:
+        actual_times = {r["pulse_id"]: Fraction(r["device_time_s"]) for r in csv.DictReader(handle)}
+    with dev_check.open(encoding="utf-8") as handle:
+        signed = {
+            r["pulse_id"]: (y0 + (Fraction(r["device_time_s"]) - x0) * rate - actual_times[r["pulse_id"]]) * 1000
+            for r in csv.DictReader(handle)
+        }
+    worst = max(signed, key=lambda pid: abs(signed[pid]))
+    summary = exact_summary([abs(v) for v in signed.values()])
+    checked = json.loads(run_cli("check-model", model_file, ref_check, dev_check, "--max-error-ms", "3"))
+    assert checked["matched_pulses"] == len(signed)
+    assert checked["passed"] and checked["exceeded_pulses"] == 0
+    for field, value in zip(("median_ms", "p95_ms", "max_ms"), summary, strict=True):
+        assert_close(checked["errors"][field], value, 1e-10, f"check-model {field}")
+    assert checked["worst_pulse"]["pulse_id"] == worst
+    assert_close(checked["worst_pulse"]["signed_error_ms"], float(signed[worst]), 1e-10, "check-model signed error")
+
     # 2. Epoch-scale timestamps (1.7e9 s) testing catastrophic cancellation resistance
     ref_epoch = []
     dev_epoch = []
@@ -134,7 +156,7 @@ def verify_outlier_screening(work: Path) -> None:
     for i in range(60):
         d = Fraction(i * 5)
         r = Fraction("120.5") + d * Fraction("1.000075")
-        if i == 17:
+        if i == 17 or 25 <= i < 32:
             d_obs = d + Fraction("0.015")
         elif i == 43:
             d_obs = d - Fraction("0.022")
@@ -147,7 +169,8 @@ def verify_outlier_screening(work: Path) -> None:
     dev_path = write_csv(work / "screen-dev.csv", ["pulse_id", "device_time_s", "event"], dev_rows)
     out_csv = work / "screen-timeline.csv"
     report = json.loads(run_cli("align", ref_path, dev_path, out_csv))
-    assert report["rejected_ids"] == ["p17", "p43"], report["rejected_ids"]
+    expected_rejected = ["p17", *(f"p{i}" for i in range(25, 32)), "p43"]
+    assert report["rejected_ids"] == expected_rejected, report["rejected_ids"]
     assert_close(report["outlier_cutoff_ms"], 1.0, 1e-12, "screening floor cutoff_ms")
     _, _, clean_rate = exact_ols(clean_pairs)
     assert_close(report["model"]["rate"], float(clean_rate), 1e-13, "screened OLS rate")
@@ -255,6 +278,26 @@ def verify_piecewise_and_holdouts(work: Path) -> None:
         assert_close(fold["offset_and_drift"]["max_ms"], lin_max, 1e-9, f"{name}.offset_and_drift.max_ms")
 
 
+def verify_uneven_windows(work: Path) -> None:
+    # The 6-bin upper bound yields [7, 7, 7, 7, 7, 13]. Five bins can all
+    # participate. Compute membership from exact rational timestamps.
+    times = [Fraction(10 * i) for i in range(35)] + [350 + Fraction(68 * j, 13) for j in range(1, 14)]
+    bins: list[list[Fraction]] = [[] for _ in range(5)]
+    for t in times:
+        bins[min(4, int(5 * t / times[-1]))].append(t)
+    expected = [median_exact(bucket) for bucket in bins]
+    pulse_file = write_csv(
+        work / "uneven.csv",
+        ["pulse_id", "device_time_s"],
+        [(i, str(float(t))) for i, t in enumerate(times)],
+    )
+    report = json.loads(run_cli("align", pulse_file, pulse_file, work / "uneven-out.csv", "--piecewise"))
+    knots = report["model"]["correction_knots"]
+    for i, (knot, time) in enumerate(zip(knots, expected, strict=True)):
+        assert_close(knot["device_time_s"], float(time), 1e-12, f"uneven bin {i}")
+        assert_close(knot["correction_s"], 0.0, 1e-12, f"uneven identity {i}")
+
+
 def verify_edge_matching(work: Path) -> None:
     report = json.loads(
         run_cli(
@@ -275,6 +318,17 @@ def verify_edge_matching(work: Path) -> None:
     assert_close(report["intervals"][0]["device_span_s"], 4.0, 1e-12, "edge device_span_s")
     assert_close(report["intervals"][0]["rate_ppm"], 0.0, 1e-12, "edge rate_ppm")
 
+    # 0.999 and 1.001 are both exactly 1 ms away in decimal input.
+    dev = write_csv(work / "edge-dev.csv", ["device_time_s"], [(0,), (1,), (10,)])
+    anchors = write_csv(work / "anchors.csv", ["reference_pulse", "device_pulse"], [(1, 1), (4, 3)])
+    for t in ["0.999", "1.001", "1.001001"]:
+        times = sorted(["0", "1", t, "10"], key=Fraction)
+        ref = write_csv(work / "edge-ref.csv", ["device_time_s"], [(s,) for s in times])
+        expected = sum(abs(Fraction(s) - 1) <= Fraction(1, 1000) for s in times)
+        result = json.loads(run_cli("match-edges", ref, dev, anchors, "1"))
+        assert result["inferred_pairs"] == int(expected == 1)
+        assert result["device"]["ambiguous"] == int(expected > 1)
+
 
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="moonclocksync-oracle-") as temp_dir:
@@ -282,8 +336,9 @@ def main() -> None:
         verify_examples_and_epoch(work)
         verify_outlier_screening(work)
         verify_piecewise_and_holdouts(work)
+        verify_uneven_windows(work)
         verify_edge_matching(work)
-    print("Oracle checks passed: examples, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edge matching.")
+    print("Oracle checks passed: examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges.")
 
 
 if __name__ == "__main__":

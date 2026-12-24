@@ -60,11 +60,10 @@ test "both operational holdout scores use screened training but retain bad test 
   assert_true(piecewise.max_ms > 250.0)
   assert_true(piecewise.p95_ms < linear.p95_ms)
   assert_eq(report.first_fifth.test_count, 96)
-  assert_true(
-    report.first_fifth.tested_before_anchor_s is Some(distance) &&
-    distance >= 0.0 &&
-    distance < 96.0,
-  )
+  // Only pulses 1 and 2 are damaged. Pulse 0 is a valid exterior endpoint.
+  assert_eq(calibrate(reference, device).rejected_ids, ["1", "2"])
+  assert_eq(report.first_fifth.tested_before_anchor_s, Some(96.0))
+  assert_true(report.first_fifth.piecewise.unwrap().max_ms > 250.0)
 }
 
 ///|
@@ -119,4 +118,125 @@ test "nearest-rank P95 handles exact percentile boundaries" {
   assert_eq(summary.median_ms, 9.5)
   assert_eq(summary.p95_ms, 18.0)
   assert_eq(summary.max_ms, 19.0)
+}
+
+///|
+test "a five-period gap remains at the threshold after changing the epoch" {
+  for origin in [0.0, 10.0, 100.0, 1700000000.0] {
+    for extra in [0.0, 0.00001] {
+      let log = Array::makei(14, i => {
+        let tick = if i < 5 { i } else { i + 4 }
+        let t = origin + tick.to_double() / 10.0
+        Event::new(
+          t + (if i < 5 { 0.0 } else { extra }),
+          pulse_id=i.to_string(),
+        )
+      })
+      let events = log + [Event::new(origin + 0.6, label="inside")]
+      let info = calibrate(log, events).coverage
+      let expected = if extra == 0.0 { 0 } else { 1 }
+      assert_eq(info.long_gaps, expected)
+      assert_eq(info.device_rows_in_long_gaps, expected)
+    }
+  }
+}
+
+///|
+test "exactly one millisecond of bridge error is inside the closed limit" {
+  for origin in [0.0, 1.0, 10.0, 100.0, 1000.0] {
+    for shift in [0.001, 0.001001] {
+      let t = (i : Int32) => origin + i.to_double() / 10.0
+      let (reference, device) = audit_logs(
+        120,
+        i => t(i) + (if i >= 96 { shift } else { 0.0 }),
+        t,
+      )
+      let fold = verify(reference, device).final_fifth
+      let distance = fold.tested_after_anchor_s.unwrap()
+      let expected = if shift == 0.001 { 2.4 } else { 0.0 }
+      assert_true((distance - expected).abs() < 1.0e-9)
+    }
+  }
+}
+
+///|
+test "a shorter extrapolation still requires non-regression on the relevant fold" {
+  let (reference, device) = audit_logs(
+    480,
+    i => {
+      let tail = (i - 384).max(0).to_double()
+      curved_reference(i) - 0.000003 * tail * tail
+    },
+    i => i.to_double(),
+    device_rows=",481,late\n",
+  )
+  let choice = calibrate_auto(reference, device).auto_selection.unwrap()
+  let fold = choice.validation.unwrap().final_fifth
+  assert_eq(fold.tested_after_anchor_s, Some(96.0))
+  let piecewise = fold.piecewise.unwrap()
+  let linear = fold.screened_linear.unwrap()
+  assert_true(piecewise.median_ms < linear.median_ms)
+  assert_true(piecewise.p95_ms > linear.p95_ms)
+  assert_eq(choice.selected_model, "linear")
+  assert_true(choice.reason.contains("final holdout"))
+  assert_false(
+    material_improvement(
+      { ..fold, piecewise: None, },
+      CalibrationOptions::default(),
+    ),
+  )
+}
+
+///|
+test "boundary rate falls back to a line or the known rate for degenerate samples" {
+  let sample = (x : Double, y : Double) => {
+    id: x.to_string(),
+    device_s: x,
+    reference_s: y,
+  }
+  let short = Array::makei(5, i => sample(i.to_double(), i.to_double() * 2.0))
+  assert_eq(boundary_tangent(short[:], true, 1.0), 2.0)
+  let flat = Array::make(6, sample(0.0, 10.0))
+  assert_eq(boundary_tangent(flat[:], false, 1.25), 1.25)
+  // Near-coincident times make the quadratic system singular, even though
+  // the endpoints pin down a useful line.
+  let clustered = Array::makei(6, i => {
+    let x = if i == 5 { 1.0 } else { i.to_double() * 1.0e-11 }
+    sample(x, x * 2.0)
+  })
+  assert_eq(boundary_tangent(clustered[:], true, 1.0), 2.0)
+  let convex = Array::makei(6, i => {
+    let x = i.to_double()
+    sample(x, x * x * x)
+  })
+  // A quadratic at the start of this increasing curve has negative slope.
+  assert_eq(boundary_tangent(convex[:], true, 1.0), linear_fit(convex).rate)
+  let extreme = Array::makei(6, i => {
+    sample(i.to_double(), if i == 0 { -1.0e308 } else { 1.0e308 })
+  })
+  assert_eq(boundary_tangent(extreme[:], true, 1.25), 1.25)
+  extreme[0] = sample(0.0, 0.0)
+  assert_eq(boundary_tangent(extreme[:], true, 1.25), 1.25)
+}
+
+///|
+test "invalid holdout order cannot extend the tested distance" {
+  let training = Array::makei(3, i => {
+    id: i.to_string(),
+    device_s: i.to_double(),
+    reference_s: i.to_double(),
+  })
+  let opts = CalibrationOptions::default()
+  let fit = fit_screened(training, opts)
+  let repeated = [
+    { id: "a", device_s: 3.0, reference_s: 3.0, },
+    { id: "b", device_s: 3.0, reference_s: 3.0001, },
+  ]
+  assert_eq(tested_distances(fit, None, repeated, opts), (0.0, 1.0))
+  let scrambled = Array::makei(3, i => {
+    id: "test-\{i}",
+    device_s: -10.0 + i.to_double(),
+    reference_s: 3.0 + i.to_double(),
+  })
+  assert_eq(tested_distances(fit, None, scrambled, opts), (0.0, 0.0))
 }
