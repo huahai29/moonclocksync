@@ -3,7 +3,7 @@
 Verifies OLS affine calibration, epoch-scale numerical stability, local MAD
 outlier screening, piecewise knot interpolation & local endpoint rates,
 four-fold holdouts, fixed-model checks (including exact nearest-rank P95),
-and edge matching against the compiled MoonBit CLI without third-party packages.
+event bounds, model differences and edge matching against the compiled MoonBit CLI without third-party packages.
 """
 
 from __future__ import annotations
@@ -383,6 +383,35 @@ def verify_exact_event_bounds(work: Path) -> None:
             assert 0 <= gap <= 2*Fraction(math.ulp(actual)), (field, actual, exact)
 
 
+def verify_saved_comparison(work: Path) -> None:
+    # Dyadic inputs make the time difference exact even at large epochs.
+    cols = ["pulse_id", "device_time_s", "event"]
+    epoch = 1_700_000_000
+    markers = [(str(i), epoch + i, "") for i in (0, 4, 8)]
+    ref = write_csv(work / "saved-r.csv", cols, markers)
+    events = [("", epoch + t, "reading") for t in (6, 2, 3)]
+    dev = write_csv(work / "saved-d.csv", cols, markers + events)
+    offset = Fraction(1, 256)
+    models = []
+    for name, delta in (("old", offset), ("new", 0)):
+        path = work / f"{name}.json"
+        path.write_text(json.dumps({"device_origin_s": epoch, "reference_origin_s": float(epoch + delta),
+                                    "rate": 1}), encoding="ascii")
+        models.append(path)
+    checks = [ref, dev, "--independent", "--max-rate-ppm", "50", "--max-error-ms", "1"]
+    point = json.loads(run_cli("explain", models[1], *checks, "--event", 2))["event"]
+    assert point["device_time_s"] == events[1][1] and point["left"]["pulse_id"] == "0"
+    diff = json.loads(run_cli("diff", *models, *checks))
+    assert diff["previous"]["status"] == "exceeded" and diff["current"]["status"] == "passed"
+    assert diff["newly_passed"] == diff["moved"] == diff["decisions_changed"] == len(events)
+    assert Fraction(diff["max_abs_shift_ms"]) == offset * 1000
+    assert len(diff["changes"]) == len(events) and not diff["truncated"]
+    for i, change in enumerate(diff["changes"]):
+        assert change["number"] == i + 1 and change["device_time_s"] == events[i][1]
+        assert Fraction(change["shift_ms"]) == -offset * 1000
+        assert Fraction(change["current_s"]) == events[i][1]
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="moonclocksync-oracle-") as temp_dir:
         work = Path(temp_dir)
@@ -393,7 +422,8 @@ def main() -> None:
         verify_edge_matching(work)
         verify_strict_support(work)
         verify_exact_event_bounds(work)
-    print("Oracle checks passed: examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges.")
+        verify_saved_comparison(work)
+    print("Oracle checks passed: examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, saved-model differences.")
 
 
 if __name__ == "__main__":

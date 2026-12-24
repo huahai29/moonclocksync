@@ -6,7 +6,7 @@ MoonClockSync 用于在测试结束后离线对齐两台设备的日志。以控
 
 时钟校准、同步脉冲匹配、CSV 处理和误差验证均由 MoonBit 实现。命令行工具使用 JavaScript 编译目标，并通过 Node.js 读写文件。工具可离线运行，无需安装第三方依赖包。
 
-文档导航：[接口契约与阈值](docs/接口契约.md) · [CLI 安全交付](docs/CLI安全交付.md) · [验证记录](docs/验证记录.md) · [更新记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md)
+文档导航：[接口契约与阈值](docs/接口契约.md) · [CLI 安全交付](docs/CLI安全交付.md) · [0.9.0 验收](docs/0.9.0验收.md) · [验证记录](docs/验证记录.md) · [更新记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md)
 
 ## 严格验收
 
@@ -19,6 +19,26 @@ moon run --target js cmd/main -- align examples/reference.csv examples/device.cs
 退出码 `0` 表示通过，`3` 表示超限，`4` 表示证据不足，`2` 表示输入或执行错误。严格对齐只在通过后写入新文件。验收脉冲数量、双方覆盖比例、时间跨度、最大间隔和时钟连续性均可核查，见[接口契约](docs/接口契约.md)。
 
 在这个例子中，设备事件位于第 3 和第 4 个验收标记之间。按给定的连续时基、相对速率和测量误差假设，最坏误差约为 0.354 ms。若缺少速率上限，有普通事件的严格验收会返回 `4`。请根据设备规格或独立测量设置参数。
+
+## 保存模型的验收、解释和对比
+
+示例提供[标称模型](examples/nominal-model.json)和[偏晚 4 ms 的旧模型](examples/shifted-model.json)。两者使用相同的独立标记、训练数据和事件。下面四条命令可分别运行。
+
+```sh
+moon run --target js cmd/main -- audit examples/nominal-model.json examples/audit-reference.csv examples/audit-device.csv --training examples/reference.csv examples/device.csv --events examples/device.csv --independent --max-error-ms 1 --max-rate-ppm 100 --anchor-error-ms 0.05
+moon run --target js cmd/main -- explain examples/nominal-model.json examples/audit-reference.csv examples/audit-device.csv --training examples/reference.csv examples/device.csv --events examples/device.csv --event 1 --independent --max-error-ms 1 --max-rate-ppm 100 --anchor-error-ms 0.05
+moon run --target js cmd/main -- diff examples/shifted-model.json examples/nominal-model.json examples/audit-reference.csv examples/audit-device.csv --training examples/reference.csv examples/device.csv --events examples/device.csv --independent --max-error-ms 1 --max-rate-ppm 100 --anchor-error-ms 0.05
+moon run --target js cmd/main -- apply examples/nominal-model.json examples/measurements.csv checked.csv --strict --training examples/reference.csv examples/device.csv --evidence examples/audit-reference.csv examples/audit-device.csv --max-error-ms 1 --max-rate-ppm 100 --anchor-error-ms 0.05
+```
+
+| 命令 | 如何核对输出 |
+| --- | --- |
+| `audit` | `training_checked` 为真，6 对独立标记和 1 条普通事件通过。 |
+| `explain` | 从 1 开始数普通事件。第 1 条在 `m3` 和 `m4` 之间，最坏误差约 0.354 ms。 |
+| `diff` | 新时间比旧时间早 4 ms，`newly_passed` 为 1。退出码取决于新模型的整体验收。 |
+| `apply --strict` | 逐行验证 [3 条新数据](examples/measurements.csv)，通过后才写出 `checked.csv`。换用 `examples/device.csv` 会返回 4，因为 60 s 和 70 s 的两行位于 40 s 的标记缺口内，无法保证 1 ms 精度。 |
+
+`--events` 指定需要验收的普通事件，默认从验收设备文件取。`apply --strict` 检查所有要转换的行，包括带脉冲 ID 的行。独立性需要使用者核实。提供 `--training` 时，工具可发现复用编号、时间或原始时钟跳变。只有保存的模型时，报告明确标记 `training_checked: false`。多会话报告可用 `audit` 整体验收，用 `--session ID` 选择单段解释或对比。
 
 ## 设备重启与脉冲歧义
 
@@ -37,7 +57,7 @@ moon run --target js cmd/main -- probe-edges examples/edge-reference.csv example
 | --- | --- |
 | MoonBit | 全部时钟校准、异常筛选、分段插值/反演、留出验证、模型验收、无编号脉冲配对与 CSV 状态机 |
 | JavaScript | 命令行文件读写与独占发布（`cmd/main`），以及工具链、覆盖率与跨平台一致性校验脚本 |
-| Python | 仅用于 CLI 集成测试、独立高精数值对照与可选 IBL 公开数据下载，不参与运行时计算 |
+| Python | 仅用于 CLI 集成测试、发布包检查、独立高精数值对照与可选 IBL 公开数据下载，不参与运行时计算 |
 
 | 模块 | 职责 | 关键文件 |
 | --- | --- | --- |
@@ -47,10 +67,11 @@ moon run --target js cmd/main -- probe-edges examples/edge-reference.csv example
 | 模型验收 | 用新脉冲检查已有模型，定位误差最大的脉冲和超限数量 | `model_check.mbt` |
 | 严格验收 | 证据覆盖、重用检查、时基中断和相邻周期错位提示 | `audit.mbt`、`continuity.mbt`、`phase.mbt` |
 | 逐事件判定 | 约束传播、最坏误差、精确整数比较 | `event_bounds.mbt`、`exact_clock.mbt` |
+| 已保存模型 | 报告重读、逐事件解释和模型差异 | `saved_audit.mbt`、`comparison.mbt` |
 | 多时段与小规模搜索 | 按会话校准与穷举配对 | `sessions.mbt`、`pairing_search.mbt` |
 | 无编号配对 | 脉冲沿日志解析、区间滑窗配对、迭代细化与有界外推 | `edge_log.mbt`、`edge_matching.mbt` |
 | 配置与版本 | 校准选项解析/校验、单一版本与源码指纹 | `options.mbt`、`version.mbt` |
-| 宿主与示例 | Node.js CLI 入口、纯 MoonBit 库示例 | `cmd/main/`、`examples/library/` |
+| 宿主与示例 | Node.js CLI 入口、纯 MoonBit 库示例 | `cmd/main/`、`examples/library/`、`examples/audit/` |
 
 ## 快速开始
 
@@ -162,6 +183,9 @@ moon test --target wasm-gc -p huahai29/moonclocksync
 moon test --target wasm -p huahai29/moonclocksync
 moon test --target native -p huahai29/moonclocksync
 moon run examples/library --target wasm-gc
+moon run examples/audit --target wasm-gc
+moon run --target wasm-gc tests/acceptance
+python tests/package_smoke.py
 node scripts/coverage.mjs
 node tests/readme-check.mjs
 python tests/oracle.py
@@ -175,7 +199,8 @@ node tests/consistency.mjs
 
 | 字段 | 含义 |
 | --- | --- |
-| `pulse_id` | 两台设备中相同的 ID 代表同一个物理同步事件。每份日志中的非空 ID 必须唯一。 |
+| `pulse_id` | 两台设备中相同的 ID 代表同一个物理同步事件。同一会话内每侧的非空 ID 必须唯一。 |
+| `session_id` | 保留列。多会话文件中每行必填，使用 `align-sessions`。单会话命令拒绝带此列的文件。 |
 | `device_time_s` | 设备本地时钟的时间值，单位为秒，必须为有限数值。 |
 | `event` | 可选的事件标签。普通事件的 `pulse_id` 留空，且需要填写事件标签。 |
 
@@ -208,6 +233,25 @@ moon run --target js tests/ibl_replay -- ibl-pulses
 
 在这次录制中，设备事件位于有效校准区间内时，自动模式选择分段模型。加入一条晚于最后一个有效脉冲的设备事件后，自动模式改用线性模型，因为分段模型在末段留出测试中的中位误差有所上升。表中数据仅对应这次真实录制，仓库中的示例 CSV 使用模拟数据。[IBL 同步实现与时间映射说明](https://docs.internationalbrainlab.org/_modules/ibllib/ephys/sync_probes.html)
 
+### 两次录制与故障注入
+
+另一次录制取自同一实验对象[次日的数据](https://ibl.flatironinstitute.org/public/mainenlab/Subjects/ZM_2240/2020-01-22/001/raw_ephys_data/)。回放程序把最后约 20% 的配对留到最后评分。前两列误差来自分段模型，错位列在另一组实验中故意把两个人工锚点错开一个周期。
+
+```sh
+python scripts/fetch_ibl_pulses.py ibl-second --session 2020-01-22
+moon run --target js tests/ibl_replay -- ibl-second
+moon run --target wasm-gc tests/acceptance
+```
+
+| 录制 | 脉冲对 | 末段 P95 | 末段最大误差 | 错位后超过 1 ms 的留出点 | 丢失和多余脉冲实验中正确 / 错误配对 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2020-01-21 | 4,774 | 0.27745 ms | 0.29626 ms | 955 / 955 | 4,654 / 0 |
+| 2020-01-22 | 4,648 | 0.02923 ms | 0.04038 ms | 930 / 930 | 4,528 / 0 |
+
+**一个会影响是否放行的反例。** 另将每 5 个脉冲分为 3 个训练点、1 个独立标记、1 个隐藏参考时间的事件。设上限 1 ms、单端标记误差 0.05 ms、相对速率偏差上限 50 ppm。首日仅用标记构建的区间漏掉事件 `4305`。原始训练脉冲 `4307` 至 `4308` 在 1 秒内出现约 0.267 ms 的间隔差，超过假设允许的 0.150 ms。完整验收返回 `insufficient`，次日 929 条隐藏事件通过。改用 300 ppm 做敏感性分析时，两次录制的 954 和 929 条事件都通过。参数应来自硬件规格或独立测量，不能为了通过而调宽。
+
+[可复现的故障测试](tests/acceptance/main.mbt)覆盖 12 种场景、16 个时间原点。64 个正常对照通过，128 个应拦截场景中 32 个超限、96 个证据不足，未发现误放行。这些是固定测试集的结果。两次录制来自同一实验对象，无法推断其他传感器或任意现场的误放行概率。详见[验收标准与复现方法](docs/0.9.0验收.md)。
+
 ## 无编号脉冲配对
 
 两台设备只导出脉冲时间时，可以用 `match-edges` 先查看配对诊断，再用 `align-edges` 配对并生成时间轴。
@@ -235,6 +279,6 @@ moon run --target js cmd/main -- verify-edges reference-edges.csv device-edges.c
 
 `verify-edges` 在配对后运行留出验证，至少需要 8 对脉冲。留出误差度量的是这些配对下的时间校准效果。
 
-对上文的 IBL 数据做故障注入后，基准端删除了 44 个脉冲，设备端删除了 60 个脉冲，并加入 22 个误触发和 16 个重复触发。首末两个真实脉冲对作为锚点，使用 5 ms 容差，工具保留了 4,654 对正确配对，其中 4,652 对由工具推断。逐对与原始配对核对，错配为 0。结果对应这一次录制和这组注入条件。
+对上文首日的 IBL 数据做故障注入后，基准端删除了 44 个脉冲，设备端删除了 60 个脉冲，并加入 22 个误触发和 16 个重复触发。首末两个真实脉冲对作为锚点，使用 5 ms 容差，工具保留了 4,654 对正确配对，其中 4,652 对由工具推断。逐对与原始配对核对，错配为 0。结果对应这一次录制和这组注入条件。
 
 CSV 解析的状态机改编自采用 MIT 许可证的 moonplacement 项目。[moonplacement](https://github.com/huahai29/moonplacement)

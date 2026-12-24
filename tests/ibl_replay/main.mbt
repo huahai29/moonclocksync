@@ -14,7 +14,7 @@ fn inject(
   let truth : Array[String] = []
   for i, event in input.iter2() {
     assert_eq(event.pulse_id, (i + 1).to_string())
-    // A permutation of the 4772 interior rows, leaving both anchors untouched.
+    // A permutation of the interior rows, leaving both anchors untouched.
     let slot = if i == 0 || i == input.length() - 1 {
       -1
     } else {
@@ -36,12 +36,13 @@ fn inject(
 }
 
 ///|
-fn replay(folder : String) -> Unit raise {
+fn replay(folder : String) -> Json raise {
   let reference = @clock.read_log(read_csv("\{folder}/probe01.csv"))
   let device = @clock.read_log(read_csv("\{folder}/probe00.csv"))
-  assert_eq(reference.length(), 4774)
-  assert_eq(device.length(), 4774)
-  let cut = 3819
+  let n = reference.length()
+  assert_true(n == 4774 || n == 4648)
+  assert_eq(device.length(), n)
+  let cut = n * 4 / 5
   let calibration = @clock.calibrate_piecewise(
     reference[:cut].to_owned(),
     device[:cut].to_owned(),
@@ -53,17 +54,17 @@ fn replay(folder : String) -> Unit raise {
     model,
     reference[cut:].to_owned(),
     device[cut:].to_owned(),
-    max_error_ms=0.3,
+    max_error_ms=if n == 4774 { 0.3 } else { 1.0 },
   )
   let summary = @clock.verify(reference, device).final_fifth.piecewise.unwrap()
-  assert_eq(checked.matched_pulses, 955)
+  assert_eq(checked.matched_pulses, n - cut)
   assert_eq(checked.passed, Some(true))
   assert_eq(Json(checked.errors), Json(summary))
-  println("Held-out model: \{Json(checked).stringify()}")
+  let injections : Array[Json] = []
   let (rs, ref_ids) = inject(reference, true)
   let (ds, dev_ids) = inject(device, false)
-  assert_eq(ref_ids.length(), 4752)
-  assert_eq(dev_ids.length(), 4730)
+  assert_eq(ref_ids.length(), n - 22)
+  assert_eq(dev_ids.length(), n - 44)
   let anchors : Array[@clock.PulseAnchor] = [
     { reference_pulse: 1, device_pulse: 1, },
     { reference_pulse: ref_ids.length(), device_pulse: dev_ids.length(), },
@@ -86,11 +87,22 @@ fn replay(folder : String) -> Unit raise {
         correct += 1
       }
     }
-    assert_eq(correct, 4654)
+    assert_eq(correct, n - 120)
     assert_eq(matched.report.trusted_pairs, 2)
     assert_eq(matched.report.inferred_pairs, correct - 2)
     let mode = if bound is Some(_) { "refined (50 ppm)" } else { "default" }
-    println("\{mode} — \{correct} correct, 0 false pairs")
+    injections.push({ "mode": Json(mode), "correct": Json(correct), "wrong": 0 })
+  }
+  {
+    "generator": @clock.provenance_json(),
+    "pulse_pairs": Json(n),
+    "piecewise_check": Json(checked),
+    "injections": Json(injections),
+    "phases": Json([
+      phase_run(reference, device, cut, false),
+      phase_run(reference, device, cut, true),
+    ]),
+    "events": event_run(reference, device),
   }
 }
 
@@ -99,7 +111,7 @@ fn main {
   guard @env.args()[2:] is [folder] else {
     abort("Usage: moon run --target js tests/ibl_replay -- IBL_FOLDER")
   }
-  replay(folder) catch {
+  println(replay(folder).stringify(indent=2)) catch {
     error => abort("IBL replay failed: \{error}")
   }
 }

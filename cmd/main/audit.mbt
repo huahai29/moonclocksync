@@ -63,3 +63,50 @@ fn run_sessions(
   }
   Json(result.report)
 }
+
+///|
+fn apply_file(
+  model_path : String,
+  device_path : String,
+  output : String,
+  options : CommandOptions,
+) -> Json raise @clock.ClockError {
+  let rows = @clock.read_device_log(read_text(device_path), source=device_path)
+  if options.strict is Some(policy) {
+    guard !rows.is_empty() else {
+      raise @clock.InvalidInput(device_path, "No rows to apply")
+    }
+    let source = @clock.read_audit_source(read_json(model_path, limit_mib=64))
+    let (r, d) = match options.evidence {
+      Some((r, d)) => (load(r), load(d))
+      None => ([], [])
+    }
+    let training = match options.training {
+      Some((a, b)) => Some((load(a), load(b)))
+      None => None
+    }
+    // All applied rows are conversion targets, including pulse-labelled rows.
+    // They never serve as evidence for themselves.
+    let events = rows.map(row => {
+      if row.pulse_id.is_empty() {
+        row
+      } else {
+        @clock.Event::new(row.time_s, label=row.pulse_id)
+      }
+    })
+    let audit = source.audit(r, d, events, policy, training?).report
+    if !gate_passed(audit.status) {
+      return { "applied_rows": 0, "audit": Json(audit) }
+    }
+    write_timeline([], rows, source.model, output, options.portable_output)
+    return { "applied_rows": Json(rows.length()), "audit": Json(audit) }
+  }
+  write_timeline(
+    [],
+    rows,
+    load_model(model_path),
+    output,
+    options.portable_output,
+  )
+  { "applied_rows": Json(rows.length()) }
+}

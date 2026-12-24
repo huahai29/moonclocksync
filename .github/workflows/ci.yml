@@ -54,6 +54,10 @@ jobs:
           moon test --target wasm -p huahai29/moonclocksync
           moon test --target native -p huahai29/moonclocksync
           moon run examples/library --target wasm-gc
+          moon run examples/audit --target wasm-gc
+          mkdir -p artifacts
+          moon run --target wasm-gc tests/acceptance > artifacts/acceptance.json
+          python tests/package_smoke.py
       - name: Coverage budget, docs, oracle, CLI, and consistency manifest
         shell: bash
         run: |

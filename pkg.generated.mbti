@@ -9,9 +9,11 @@ import {
 // Values
 pub fn align_sessions(SessionLog, SessionLog, mode? : CalibrationMode, options? : CalibrationOptions, policy? : AuditPolicy, evidence? : (SessionLog, SessionLog)) -> SessionAlignment raise ClockError
 
-pub fn audit_events(ClockModel, Array[Event], Array[Event], Array[Event], AuditPolicy, training? : (Array[Event], Array[Event]), session_id? : String) -> AuditedEvents raise ClockError
+pub fn audit_events(ClockModel, Array[Event], Array[Event], Array[Event], AuditPolicy, training? : (Array[Event], Array[Event]), session_id? : String, reported_training_breaks? : Int32) -> AuditedEvents raise ClockError
 
 pub fn audit_model(ClockModel, Array[Event], Array[Event], AuditPolicy, training? : (Array[Event], Array[Event])) -> AuditReport raise ClockError
+
+pub fn audit_sessions(Map[String, AuditSource], SessionLog, SessionLog, AuditPolicy, events? : SessionLog, training? : (SessionLog, SessionLog)) -> SessionAudit raise ClockError
 
 pub fn calibrate(Array[Event], Array[Event]) -> Calibration raise ClockError
 
@@ -23,6 +25,8 @@ pub fn calibrate_piecewise(Array[Event], Array[Event]) -> Calibration raise Cloc
 
 pub fn check_model(ClockModel, Array[Event], Array[Event], max_error_ms? : Double) -> ModelCheck raise ClockError
 
+pub fn diff_models(AuditSource, AuditSource, Array[Event], Array[Event], Array[Event], AuditPolicy, session_id? : String, max_changes? : Int32, training? : (Array[Event], Array[Event])) -> ModelDiff raise ClockError
+
 pub fn match_edges(EdgeTrace, EdgeTrace, Array[PulseAnchor], Double) -> EdgeMatch raise ClockError
 
 pub fn match_edges_configured(EdgeTrace, EdgeTrace, Array[PulseAnchor], Double, EdgeMatchingOptions) -> EdgeMatch raise ClockError
@@ -30,6 +34,8 @@ pub fn match_edges_configured(EdgeTrace, EdgeTrace, Array[PulseAnchor], Double, 
 pub fn probe_edges(EdgeTrace, EdgeTrace, Double, min_shared? : Int32, anchor_error_ms? : Double, required? : Array[PulseAnchor]) -> PairingSearch raise ClockError
 
 pub fn provenance_json() -> @json.Json
+
+pub fn read_audit_source(@json.Json) -> AuditSource raise ClockError
 
 pub fn read_calibration_options(@json.Json) -> CalibrationOptions raise ClockError
 
@@ -44,6 +50,8 @@ pub fn read_log(String, source? : String) -> Array[Event] raise ClockError
 pub fn read_pulse_anchors(String, source? : String) -> Array[PulseAnchor] raise ClockError
 
 pub fn read_session_log(String, source? : String) -> SessionLog raise ClockError
+
+pub fn read_session_sources(@json.Json) -> Map[String, AuditSource] raise ClockError
 
 pub fn timeline_csv(Array[Event], Array[Event], ClockModel) -> String raise ClockError
 
@@ -91,9 +99,19 @@ pub struct AuditReport {
   check : ModelCheck?
   continuity : ClockContinuity
   training_continuity : ClockContinuity?
+  training_checked : Bool
+  reported_training_breaks : Int32?
+  session_id : String?
   events : EventSummary
 }
 pub fn AuditReport::to_json(Self) -> @json.Json
+
+pub struct AuditSource {
+  model : ClockModel
+  reported_breaks : Int32?
+}
+pub fn AuditSource::audit(Self, Array[Event], Array[Event], Array[Event], AuditPolicy, session_id? : String, training? : (Array[Event], Array[Event])) -> AuditedEvents raise ClockError
+pub fn AuditSource::new(ClockModel) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum AuditStatus {
@@ -118,6 +136,7 @@ pub struct AuditedEvents {
   report : AuditReport
   events : Array[EventAssessment]
 }
+pub fn AuditedEvents::explain(Self, Int32) -> EventAssessment raise ClockError
 
 #derive(@json.ToJson)
 pub struct Calibration {
@@ -311,6 +330,21 @@ pub struct EventAssessment {
 pub fn EventAssessment::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
+pub struct EventChange {
+  number : Int32
+  label : String
+  device_time_s : Double
+  previous_s : Double
+  current_s : Double
+  shift_ms : Double
+  previous_status : AuditStatus
+  current_status : AuditStatus
+  previous_worst_ms : Double?
+  current_worst_ms : Double?
+}
+pub fn EventChange::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
 pub struct EventSummary {
   total : Int32
   passed : Int32
@@ -359,6 +393,23 @@ pub struct ModelCheck {
   passed : Bool?
 }
 pub fn ModelCheck::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct ModelDiff {
+  previous : AuditReport
+  current : AuditReport
+  events_compared : Int32
+  moved : Int32
+  decisions_changed : Int32
+  newly_passed : Int32
+  newly_exceeded : Int32
+  newly_insufficient : Int32
+  max_abs_shift_ms : Double
+  largest_shift : EventChange?
+  changes : Array[EventChange]
+  truncated : Bool
+}
+pub fn ModelDiff::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
 pub struct ModelSelection {
@@ -414,6 +465,13 @@ pub struct SessionAlignment {
   report : SessionReport
   timeline_csv : String?
 }
+
+#derive(@json.ToJson)
+pub struct SessionAudit {
+  sessions : Array[AuditReport]
+  status : AuditStatus
+}
+pub fn SessionAudit::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
 pub struct SessionCalibration {

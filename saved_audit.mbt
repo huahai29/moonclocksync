@@ -1,0 +1,192 @@
+///|
+/// Preserve known training warnings when evaluating a serialized alignment.
+pub struct AuditSource {
+  model : ClockModel
+  reported_breaks : Int32?
+}
+
+///|
+pub fn AuditSource::new(model : ClockModel) -> AuditSource {
+  { model, reported_breaks: None, }
+}
+
+///|
+fn break_count(value : Json?, field : String) -> Int32? raise ClockError {
+  match value {
+    None => None
+    Some(Object(info)) if info.get("breaks") is Some(count) =>
+      Some(json_count(count, field))
+    _ => raise InvalidInput(field, "Expected a nonnegative break count")
+  }
+}
+
+///|
+pub fn read_audit_source(value : Json) -> AuditSource raise ClockError {
+  guard value is Object(outer) else {
+    raise InvalidInput("model", "Expected a JSON object")
+  }
+  let model = read_clock_model(value)
+  let fields = match outer.get("calibration") {
+    Some(Object(report)) => report
+    None => outer
+    _ => raise InvalidInput("calibration", "Expected a JSON object")
+  }
+  let raw = break_count(fields.get("continuity"), "continuity.breaks")
+  let strict = match outer.get("audit") {
+    None => None
+    Some(Object(check)) =>
+      break_count(
+        check.get("training_continuity"),
+        "audit.training_continuity.breaks",
+      )
+    _ => raise InvalidInput("audit", "Expected an audit object")
+  }
+  // The same interval may break both tests. Keep the larger count rather
+  // than double-counting it or losing the stricter diagnostic on reload.
+  let reported_breaks = match (raw, strict) {
+    (Some(a), Some(b)) => Some(a.max(b))
+    (Some(_), None) => raw
+    _ => strict
+  }
+  { model, reported_breaks, }
+}
+
+///|
+pub fn read_session_sources(
+  value : Json,
+) -> Map[String, AuditSource] raise ClockError {
+  guard value is Object(fields) &&
+    fields.get("sessions") is Some(Array(sessions)) &&
+    !sessions.is_empty() else {
+    raise InvalidInput("sessions", "Expected a nonempty session report")
+  }
+  let out : Map[String, AuditSource] = Map([])
+  for item in sessions {
+    guard item is Object(row) &&
+      row.get("session_id") is Some(String(name)) &&
+      row.get("calibration") is Some(Object(_)) else {
+      raise InvalidInput("sessions", "Expected session_id and calibration")
+    }
+    let id = session_key(name, "session_id")
+    guard !out.contains(id) else {
+      raise InvalidInput("session_id", "Duplicate session: \{id}")
+    }
+    out.set(id, read_audit_source(item))
+  }
+  out
+}
+
+///|
+pub fn AuditSource::audit(
+  self : AuditSource,
+  reference : Array[Event],
+  device : Array[Event],
+  events : Array[Event],
+  policy : AuditPolicy,
+  session_id? : String,
+  training? : (Array[Event], Array[Event]),
+) -> AuditedEvents raise ClockError {
+  audit_events(
+    self.model,
+    reference,
+    device,
+    events,
+    policy,
+    session_id?,
+    training?,
+    reported_training_breaks?=self.reported_breaks,
+  )
+}
+
+///|
+pub fn AuditedEvents::explain(
+  self : AuditedEvents,
+  number : Int32,
+) -> EventAssessment raise ClockError {
+  guard number >= 1 && number <= self.events.length() else {
+    raise InvalidInput(
+      "event",
+      "Event number must be between 1 and \{self.events.length()}",
+    )
+  }
+  self.events[number - 1]
+}
+
+///|
+#derive(ToJson)
+pub struct SessionAudit {
+  sessions : Array[AuditReport]
+  status : AuditStatus
+}
+
+///|
+pub extend SessionAudit with ToJson::{to_json}
+
+///|
+fn combine_status(a : AuditStatus, b : AuditStatus) -> AuditStatus {
+  if a == Exceeded || b == Exceeded {
+    Exceeded
+  } else if a == Insufficient || b == Insufficient {
+    Insufficient
+  } else {
+    Passed
+  }
+}
+
+///|
+/// Audit every saved session. Missing validation markers fail closed. An
+/// explicit event file must identify every session in the supplied model.
+pub fn audit_sessions(
+  sources : Map[String, AuditSource],
+  reference : SessionLog,
+  device : SessionLog,
+  policy : AuditPolicy,
+  events? : SessionLog,
+  training? : (SessionLog, SessionLog),
+) -> SessionAudit raise ClockError {
+  guard !sources.is_empty() else {
+    raise InvalidInput("sessions", "No session models")
+  }
+  let ids = sources.keys().collect()
+  ids.sort()
+  for id in reference.ids() + device.ids() {
+    guard sources.contains(id) else {
+      raise InvalidInput("session_id", "No model for evidence session \{id}")
+    }
+  }
+  if events is Some(scope) && scope.ids() != ids {
+    raise InvalidInput(
+      "session_id", "Event file must cover the same sessions as the model",
+    )
+  }
+  let summaries = []
+  if training is Some((a, b)) && (a.ids() != ids || b.ids() != ids) {
+    raise InvalidInput(
+      "session_id", "Training logs must cover the same sessions as the model",
+    )
+  }
+  let mut status : AuditStatus = Passed
+  for id in ids {
+    let r = reference.groups.get(id).unwrap_or([])
+    let d = device.groups.get(id).unwrap_or([])
+    let rows = match events {
+      None => d
+      Some(scope) => scope.groups[id]
+    }
+    let scope = training.map(pair => (pair.0.groups[id], pair.1.groups[id]))
+    let outcome = sources[id].audit(
+        r,
+        d,
+        rows,
+        policy,
+        session_id=id,
+        training?=scope,
+      ).report
+    if events is Some(_) && outcome.events.total == 0 {
+      raise InvalidInput("events", "Session \{id} has no ordinary event")
+    }
+    status = combine_status(status, outcome.status)
+    summaries.push(outcome)
+  }
+  { sessions: summaries, status, }
+}

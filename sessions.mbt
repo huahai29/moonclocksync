@@ -164,9 +164,7 @@ pub fn align_sessions(
           training=(r, d),
           session_id=id,
         ).report
-      if outcome.status == Exceeded || status == Some(Passed) {
-        status = Some(outcome.status)
-      }
+      status = Some(combine_status(status.unwrap_or(Passed), outcome.status))
       Some(outcome)
     } else {
       None

@@ -6,7 +6,7 @@
 
 - MoonBit SDK（`moonc >= 0.10.16`，CI 固定版本见 `.moonbit-version`）
 - Node.js 22+
-- Python 3.10+（仅用于 CLI 测试、独立数值对照和可选 IBL 数据下载，无第三方依赖）
+- Python 3.10+（仅用于 CLI 测试、发布包验证、独立数值对照和可选 IBL 数据下载，无第三方依赖）
 
 ## 提交前检查
 
@@ -14,8 +14,8 @@
 
 ```sh
 node scripts/check-toolchain.mjs
-node scripts/version.mjs --write
 moon fmt
+node scripts/version.mjs --write
 moon info
 moon check --deny-warn --target all
 moon test --target js
@@ -23,6 +23,9 @@ moon test --target wasm-gc -p huahai29/moonclocksync
 moon test --target wasm -p huahai29/moonclocksync
 moon test --target native -p huahai29/moonclocksync
 moon run examples/library --target wasm-gc
+moon run examples/audit --target wasm-gc
+moon run --target wasm-gc tests/acceptance
+python tests/package_smoke.py
 node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs
 node scripts/coverage.mjs
 node tests/readme-check.mjs

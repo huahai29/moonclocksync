@@ -45,14 +45,24 @@ fn inspect_continuity(
       "device_nonincreasing"
     } else if !dd.is_finite() || !dr.is_finite() {
       "interval_overflow"
-    } else if noise_ms is Some(noise) {
-      // Either a physical bound on the clock or a jump relative to a
-      // fitted model. The two ends can each have a measurement error.
-      let (expected, extra) = match rate_ppm {
-        Some(ppm) => (dd, dd * (ppm / 1_000_000.0))
-        None => (model.apply(b.device_s) - model.apply(a.device_s), 0.0)
+    } else if noise_ms is Some(noise) && rate_ppm is Some(ppm) {
+      let units = ClockUnits::new(
+        pair_precision(a).max(pair_precision(b)),
+        ppm,
+        noise,
+        0.0,
+      )
+      let observed = units.observed(a.device_s, a.reference_s)
+      let reachable = observed.expand(units.spread(a.device_s, b.device_s))
+      let next = units.observed(b.device_s, b.reference_s)
+      if reachable.lower > next.upper || reachable.upper < next.lower {
+        "interval_jump"
+      } else {
+        continue
       }
-      let allowed = 2.0 * (noise / 1000.0) + extra
+    } else if noise_ms is Some(noise) {
+      let expected = model.apply(b.device_s) - model.apply(a.device_s)
+      let allowed = 2.0 * (noise / 1000.0)
       if !expected.is_finite() ||
         !allowed.is_finite() ||
         (dr - expected).abs() > inclusive_limit(allowed, dr.max(dd)) {

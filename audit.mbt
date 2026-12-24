@@ -74,6 +74,11 @@ fn AuditPolicy::validate(self : AuditPolicy) -> Unit raise ClockError {
       raise InvalidInput("max_gap_s", "Expected a finite positive gap")
     }
   }
+  if self.anchor_error_ms > 0.0 && self.max_rate_ppm is None {
+    raise InvalidInput(
+      "anchor_error_ms", "Anchor uncertainty requires max_rate_ppm",
+    )
+  }
   if self.max_rate_ppm is Some(ppm) {
     guard ppm >= 0.0 && ppm < 1_000_000.0 else {
       raise InvalidInput("max_rate_ppm", "Expected a rate in [0, 1000000)")
@@ -105,6 +110,9 @@ pub struct AuditReport {
   check : ModelCheck?
   continuity : ClockContinuity
   training_continuity : ClockContinuity?
+  training_checked : Bool
+  reported_training_breaks : Int32?
+  session_id : String?
   events : EventSummary
 }
 
@@ -197,6 +205,7 @@ pub fn audit_events(
   policy : AuditPolicy,
   training? : (Array[Event], Array[Event]),
   session_id? : String,
+  reported_training_breaks? : Int32,
 ) -> AuditedEvents raise ClockError {
   validate_model(model)
   policy.validate()
@@ -215,6 +224,9 @@ pub fn audit_events(
   if !policy.independent {
     reasons.push("independence_unconfirmed")
   }
+  if reported_training_breaks is Some(count) && count != 0 {
+    reasons.push("reported_training_discontinuity")
+  }
   if support.shared < policy.min_shared {
     reasons.push("too_few_shared")
   }
@@ -230,16 +242,15 @@ pub fn audit_events(
   if policy.max_gap_s is Some(max_gap) && support.largest_gap_s > max_gap {
     reasons.push("long_gap")
   }
+  let noise = if policy.max_rate_ppm is Some(_) {
+    policy.anchor_error_ms
+  } else {
+    policy.max_error_ms
+  }
   let continuity = inspect_continuity(
     matched.pairs,
     model,
-    Some(
-      if policy.max_rate_ppm is Some(_) {
-        policy.anchor_error_ms
-      } else {
-        policy.max_error_ms
-      },
-    ),
+    Some(noise),
     policy.max_rate_ppm,
   )
   if continuity.breaks > 0 {
@@ -247,17 +258,30 @@ pub fn audit_events(
   }
   let training_continuity = if training is Some((r, d)) {
     let original = pair_logs(r, d)
-    if reused_pulse(r, reference) || reused_pulse(d, device) {
+    if original.pairs.length() < 3 {
+      reasons.push("training_incomplete")
+    }
+    let reused = reused_pulse(r, reference) || reused_pulse(d, device)
+    if reused {
       reasons.push("evidence_reused")
     }
     let raw = inspect_continuity(
       original.pairs,
       model,
-      Some(policy.max_error_ms),
+      Some(noise),
       policy.max_rate_ppm,
     )
     if raw.breaks > 0 {
       reasons.push("training_discontinuity")
+    } else if !reused &&
+      continuity.breaks == 0 &&
+      policy.max_rate_ppm is Some(ppm) {
+      // Training may veto an assumption, never shrink an independent bound.
+      let combined = original.pairs + matched.pairs
+      combined.sort_by(compare_pairs)
+      if !consistent_markers(combined, ppm, noise) {
+        reasons.push("inconsistent_training_and_evidence")
+      }
     }
     Some(raw)
   } else {
@@ -294,6 +318,9 @@ pub fn audit_events(
       check,
       continuity,
       training_continuity,
+      training_checked: training is Some(_),
+      reported_training_breaks,
+      session_id,
       events: summary,
     },
     events: assessments,

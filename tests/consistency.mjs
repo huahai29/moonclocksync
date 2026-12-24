@@ -265,6 +265,43 @@ function collect() {
       },
     });
 
+    // 7–11. One shared evidence set, a 4 ms offset error, an ambiguous
+    // pairing search and two sessions reusing the same device times.
+    function record(name, raw, metrics, csvPath) {
+      const value = JSON.parse(raw);
+      const csv = csvPath ? readFileSync(csvPath, 'utf8') : null;
+      entries.push({
+        name,
+        canonical_sha256: {
+          json: digest(canonicalJson(value)),
+          csv: csv === null ? null : digest(canonicalCsv(csv)),
+        },
+        raw_sha256: {
+          json: digest(normalizeLineEndings(raw)),
+          csv: csv === null ? null : digest(normalizeLineEndings(csv)),
+        },
+        metrics: metrics(value),
+      });
+    }
+    const evidence = [
+      'examples/audit-reference.csv', 'examples/audit-device.csv',
+      '--training', 'examples/reference.csv', 'examples/device.csv',
+      '--events', 'examples/device.csv', '--independent', '--max-error-ms', '1',
+      '--max-rate-ppm', '100', '--anchor-error-ms', '0.05',
+    ];
+    record('examples-audit', runCli('audit', exModel, ...evidence),
+      v => ({ status: v.status, passed: v.events.passed }));
+    record('examples-explain', runCli('explain', exModel, ...evidence, '--event', '1'),
+      v => ({ position: v.event.position, worst_ms: v.event.bounds.worst_error_ms }));
+    record('examples-diff', runCli('diff', 'examples/shifted-model.json', exModel, ...evidence),
+      v => ({ newly_passed: v.newly_passed, max_shift_ms: v.max_abs_shift_ms }));
+    record('examples-probe', runCli('probe-edges', 'examples/edge-reference.csv',
+      'examples/edge-device.csv', '--max-rate-ppm', '50', '--anchor-error-ms', '5'),
+      v => ({ feasible_count: v.feasible_count, maximum_count: v.maximum_count }));
+    const sessionOut = join(work, 'session-timeline.csv');
+    record('examples-sessions', runCli('align-sessions', 'examples/session-reference.csv',
+      'examples/session-device.csv', sessionOut), v => ({ sessions: v.sessions.length }), sessionOut);
+
     const manifest = {
       manifest: 'moonclocksync.consistency.v1',
       platform: process.platform,

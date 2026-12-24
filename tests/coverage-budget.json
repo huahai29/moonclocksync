@@ -4,6 +4,8 @@
   "files": {
     "audit.mbt": 1,
     "continuity.mbt": 1,
+    "comparison.mbt": 0,
+    "saved_audit.mbt": 1,
     "phase.mbt": 2,
     "automatic.mbt": 4,
     "calibration.mbt": 4,

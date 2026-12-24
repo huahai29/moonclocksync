@@ -232,3 +232,36 @@ test "343 three-marker groups agree with exhaustive independent clock assignment
     }
   }
 }
+
+///|
+test "training may veto a speed assumption even if marker-only audit passes" {
+  let m = audit_identity()
+  let p = { ..gap_policy(), anchor_error_ms: 0.05, }
+  let step = 1.0 / 4096.0
+  let rd = audit_points([0, 1, 5 - step, 6 - step], prefix="check")
+  let dd = audit_points([0, 1, 5, 6], prefix="check")
+  let rt = audit_points([2, 3, 4 - step])
+  let dt = audit_points([2, 3, 4])
+  let query = [measure(1.5)]
+  assert_eq(audit_events(m, rd, dd, query, p).report.status, Passed)
+  let guarded = audit_events(m, rd, dd, query, p, training=(rt, dt))
+  assert_eq(guarded.report.status, Insufficient)
+  assert_eq(
+    guarded.report.training_continuity.unwrap().first_break.unwrap().after_id,
+    "P2",
+  )
+  assert_true(guarded.events[0].bounds is None)
+}
+
+///|
+test "two locally plausible marker streams must also be jointly feasible" {
+  let m = audit_identity()
+  let p = { ..gap_policy(), anchor_error_ms: 0.05, }
+  let a = audit_points([1, 3, 5], prefix="check")
+  let r = audit_points([0.0005, 2.0005, 4.0005])
+  let d = audit_points([0, 2, 4])
+  let res = audit_events(m, a, a, [measure(1.0)], p, training=(r, d))
+  assert_eq(res.report.training_continuity.unwrap().breaks, 0)
+  assert_eq(res.report.status, Insufficient)
+  assert_true(res.report.reasons.contains("inconsistent_training_and_evidence"))
+}

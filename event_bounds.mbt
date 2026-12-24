@@ -69,6 +69,31 @@ priv struct EvidenceEnvelope {
 }
 
 ///|
+fn pair_precision(p : Pair) -> Int32 {
+  clock_precision(p.device_s).max(clock_precision(p.reference_s))
+}
+
+///|
+fn consistent_markers(
+  pairs : Array[Pair],
+  ppm : Double,
+  noise : Double,
+) -> Bool {
+  let mut precision = 0
+  for i, p in pairs.iter2() {
+    if i > 0 &&
+      (
+        p.device_s <= pairs[i - 1].device_s ||
+        p.reference_s <= pairs[i - 1].reference_s
+      ) {
+      return false
+    }
+    precision = precision.max(pair_precision(p))
+  }
+  build_envelope(pairs, ClockUnits::new(precision, ppm, noise, 0.0)) is Some(_)
+}
+
+///|
 // At each marker the offset f(t)-t lies in the observation band. Propagate
 // at most ppm * dt microseconds of variation. The forward sweep accounts for
 // every earlier observation. The backward sweep enforces all later ones.
