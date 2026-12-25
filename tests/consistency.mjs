@@ -306,6 +306,10 @@ function collect() {
     record('examples-network', runCli('network', 'examples/network-marks.csv',
       'examples/network-queries.csv', '--max-rate-ppm', '50', '--anchor-error-ms', '0.05'),
       v => ({ clocks: v.clocks, low: v.delays[0].lower_ms, high: v.delays[0].upper_ms }));
+    const jointOut = join(work, 'joint.csv');
+    record('examples-sync', runCli('sync', 'PLC', 'examples/sync-marks.csv',
+      'examples/sync-events.csv', jointOut, '--max-rate-ppm', '50', '--anchor-error-ms', '0.05',
+      '--max-error-ms', '1'), v => ({ clocks: v.devices.length, worst: v.events[2].worst_error_ms }), jointOut);
     const sessionOut = join(work, 'session-timeline.csv');
     record('examples-sessions', runCli('align-sessions', 'examples/session-reference.csv',
       'examples/session-device.csv', sessionOut), v => ({ sessions: v.sessions.length }), sessionOut);

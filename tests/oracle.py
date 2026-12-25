@@ -759,9 +759,35 @@ def verify_extreme_fits_and_relay(work: Path) -> None:
         assert Fraction(math.nextafter(high, -math.inf)) < hi <= Fraction(high)
 
 
+def verify_joint_rounding(work: Path) -> None:
+    # Only one relay path. Four independent mark errors, two rate terms.
+    times = [(i * 0.03125 + 0.1) for i in range(-40, 41)]
+    events = write_csv(work / "sync-events.csv", ["id", "clock", "device_time_s"],
+                       [(str(i), "B", t) for i, t in enumerate(times)])
+    for ref in (1e18, -1e18, 0.1, -0.1):
+        marks = write_csv(work / "sync.csv", ["clock", "pulse_id", "device_time_s"],
+                          [("R", "x", ref), ("C", "x", -0.7), ("C", "y", 0.1), ("B", "y", 0.2)])
+        report = json.loads(run_cli("sync", "R", marks, events, "--max-rate-ppm", "36.125",
+                                    "--anchor-error-ms", "0.05", "--max-error-ms", "5000"))
+        assert len(report["events"]) == len(times)
+        for row in report["events"]:
+            a = Fraction(0.1) - Fraction(-0.7)
+            b = Fraction(times[int(row["id"])]) - Fraction(0.2)
+            mid = Fraction(ref) + a + b
+            radius = (a + abs(b)) * Fraction(36.125) / 1000000 + 4 * Fraction(0.05) / 1000
+            low, high = row["earliest_s"], row["latest_s"]
+            assert Fraction(low) <= mid - radius < Fraction(math.nextafter(low, math.inf))
+            assert Fraction(math.nextafter(high, -math.inf)) < mid + radius <= Fraction(high)
+            assert row["aligned_time_s"] == float(mid)
+            exact = (abs(mid - Fraction(float(mid))) + radius) * 1000
+            worst = row["worst_error_ms"]
+            assert Fraction(math.nextafter(worst, -math.inf)) < exact <= Fraction(worst)
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="moonclocksync-oracle-") as temp_dir:
         work = Path(temp_dir).resolve()  # Expand Windows 8.3 aliases before invoking the CLI.
+        verify_joint_rounding(work)
         verify_extreme_fits_and_relay(work)
         verify_offset_precision(work)
         verify_numeric_boundaries(work)
@@ -779,7 +805,7 @@ def main() -> None:
         verify_saved_comparison(work)
         verify_phase_and_search(work)
         verify_sessions_and_continuity(work)
-    print("Oracle checks passed: extreme OLS, 65 exact relay intervals, exact offset ranking, binary64 limits, cancellation, edge boundaries, examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, marker grids, cyclic drift, saved-model differences, phase search, sessions and continuity.")
+    print("Oracle checks passed: 324 joint rounding cases, extreme OLS, 65 exact relay intervals, exact offset ranking, binary64 limits, cancellation, edge boundaries, examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, marker grids, cyclic drift, saved-model differences, phase search, sessions and continuity.")
 
 
 if __name__ == "__main__":

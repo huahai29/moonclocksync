@@ -8,6 +8,16 @@ MoonClockSync 用同步脉冲对齐设备日志，逐条判断事件的时间精
 
 [API 指南](docs/API指南.md) · [接口契约与阈值](docs/接口契约.md) · [CLI 安全交付](docs/CLI安全交付.md) · [性能基准](docs/性能基准.md) · [0.12.0 验收](docs/0.12.0验收.md) · [验证记录](docs/验证记录.md) · [更新记录](CHANGELOG.md) · [路线图](ROADMAP.md) · [贡献指南](CONTRIBUTING.md)
 
+## 让三台设备使用同一时间轴
+
+0.13.0 的 `sync` 允许相机通过采集器间接连接控制器。以下命令需要包含此版本的源码，在项目根目录运行。请使用新的输出文件名。
+
+```sh
+moon run --target js cmd/main -- sync PLC examples/sync-marks.csv examples/sync-events.csv --max-rate-ppm 50 --anchor-error-ms 0.05 --max-error-ms 1 --html > sync.html
+```
+
+打开 `sync.html`，相机第 55 秒的曝光映射到控制器第 107 秒，最坏误差为 **0.55 ms**。将标记表换成 `examples/sync-faults.csv`，可查看异常区间和冲突回路。若要导出 CSV，请用 `timeline.csv --receipt` 替换 `--html > sync.html`。时钟回退、约束矛盾、未连通或精度不足时会阻止导出。详见[联合校准](docs/联合校准.md)与[0.13.0 验收](docs/0.13.0验收.md)。
+
 ## 三台设备间的延迟能否达标
 
 控制器和相机都连到采集器，彼此没有共同的同步信号。下面的例子从两组不同的标记推导触发到曝光的延迟。进入源码根目录运行，依赖为 MoonBit SDK 和 Node.js 22.3 以上版本。

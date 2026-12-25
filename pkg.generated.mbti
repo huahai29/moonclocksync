@@ -69,6 +69,10 @@ pub fn read_session_log_chunks(() -> String? raise ClockError, source? : String)
 
 pub fn read_session_sources(@json.Json) -> Map[String, AuditSource] raise ClockError
 
+pub fn sync_clocks(ArrayView[ClockMark], ArrayView[ClockEvent], String, Double, Double, anchor_error_ms? : Double) -> JointReport raise ClockError
+
+pub fn sync_clocks_csv(String, String, String, Double, Double, anchor_error_ms? : Double) -> JointReport raise ClockError
+
 pub fn timeline_chunks(Array[Event], Array[Event], ClockModel) -> Iter[String] raise ClockError
 
 pub fn timeline_csv(Array[Event], Array[Event], ClockModel) -> String raise ClockError
@@ -234,6 +238,34 @@ pub struct ClockContinuity {
   first_break : ClockBreak?
 }
 pub fn ClockContinuity::to_json(Self) -> @json.Json
+
+pub(all) struct ClockEvent {
+  id : String
+  clock : String
+  time_s : Double
+}
+
+#derive(@json.ToJson)
+pub struct ClockFault {
+  clock : String
+  reason : String
+  from_pulse : String
+  to_pulse : String
+  from_s : Double
+  to_s : Double
+  excess_ms : Double?
+}
+pub fn ClockFault::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct ClockHealth {
+  clock : String
+  marks : Int32
+  shared_with_reference : Int32
+  diagnosis : String
+  correction_ppm : Double?
+}
+pub fn ClockHealth::to_json(Self) -> @json.Json
 
 pub(all) struct ClockMark {
   clock : String
@@ -445,6 +477,36 @@ pub struct Holdout {
   piecewise_unavailable : String?
 }
 pub fn Holdout::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct JointEvent {
+  id : String
+  clock : String
+  device_time_s : Double
+  aligned_time_s : Double
+  earliest_s : Double
+  latest_s : Double
+  worst_error_ms : Double
+  status : AuditStatus
+}
+pub fn JointEvent::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct JointReport {
+  reference : String
+  max_rate_ppm : Double
+  max_error_ms : Double
+  anchor_error_ms : Double
+  status : AuditStatus
+  reason : String
+  devices : Array[ClockHealth]
+  faults : Array[ClockFault]
+  conflict : Array[NetworkNode]
+  repair_candidates : Array[String]
+  events : ArrayView[JointEvent]
+}
+pub fn JointReport::timeline_chunks(Self) -> Iter[String] raise ClockError
+pub fn JointReport::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
 pub struct MarkerGrid {

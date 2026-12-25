@@ -1,0 +1,161 @@
+///|
+fn ce(clock : String, t : Double) -> ClockEvent {
+  { id: clock, clock, time_s: t, }
+}
+
+///|
+test "joint relay, extrapolation on either side and CSV order" {
+  let r = sync_clocks_csv(
+    "clock,pulse_id,device_time_s\nR,x,100\nD,x,0\nD,y,4\nB,y,10\n",
+    "id,clock,device_time_s\nz,B,11\na,R,105\n\"l,t\",D,-1\nm,D,2\n",
+    "R",
+    125,
+    1.125,
+    anchor_error_ms=0.125,
+  )
+  assert_eq(r.status, Passed)
+  assert_eq(r.devices[2].diagnosis, "relay")
+  assert_eq(r.events[0].aligned_time_s, 99)
+  assert_eq(r.events[0].worst_error_ms, 0.375)
+  assert_eq(r.events[1].worst_error_ms, 0.5)
+  assert_eq(r.events[2].id, "a")
+  assert_eq(r.events[2].worst_error_ms, 0)
+  assert_eq(r.events[3].worst_error_ms, 1.125)
+  assert_true(collect_csv(r.timeline_chunks()).contains("\n\"l,t\",D,-1,99,"))
+}
+
+///|
+test "reference exact and two noisy endpoint pairs cost 4J" {
+  let m = [
+    clock_mark("R", "x", 0),
+    clock_mark("R", "y", 10),
+    clock_mark("D", "x", 1),
+    clock_mark("D", "y", 11.5),
+  ]
+  let r = sync_clocks(m, [ce("D", 3)], "R", 0, 0, anchor_error_ms=125)
+  assert_eq(r.status, Passed)
+  assert_eq(r.events[0].aligned_time_s, 1.75)
+  assert_eq(r.faults.length(), 0)
+  let bad = sync_clocks(
+    m,
+    [ce("D", 3)],
+    "R",
+    0,
+    0,
+    anchor_error_ms=adjacent_float(125, false),
+  )
+  assert_eq(bad.reason, "inconsistent_clocks")
+  assert_eq(bad.events.length(), 0)
+  assert_eq(bad.devices[1].diagnosis, "rate_conflict")
+  assert_eq(bad.repair_candidates, ["D"])
+  assert_true(bad.faults[0].excess_ms.unwrap() > 0)
+  assert_true(fails_clock_error(() => ignore(bad.timeline_chunks())))
+}
+
+///|
+test "do not hide timestamp resets, repeats, or disconnected devices" {
+  let m = [
+    clock_mark("R", "x", 0),
+    clock_mark("D", "x", 10),
+    clock_mark("D", "y", 9),
+    clock_mark("D", "z", 9),
+  ]
+  let r = sync_clocks(m, [ce("R", 1)], "R", 100, 100)
+  assert_eq(r.reason, "clock_discontinuity")
+  assert_eq(r.faults[0].reason, "suspected_reset")
+  assert_eq(r.faults[1].reason, "stalled_or_quantized")
+  let d = sync_clocks([m[0], m[2]], [ce("R", 1)], "R", 100, 100)
+  assert_eq(d.reason, "disconnected")
+  assert_eq(d.devices[1].diagnosis, "disconnected")
+  assert_eq(d.events.length(), 0)
+}
+
+///|
+test "detect jumps, persistent drift, and opposed local conflicts" {
+  for
+    sample in [
+      (11.0, 21.0, "step_or_bad_mark"),
+      (11.0, 22.0, "sustained_rate_conflict"),
+      (9.0, 20.0, "inconsistent_intervals"),
+    ] {
+    let m = [
+      clock_mark("R", "x", 0),
+      clock_mark("R", "y", 10),
+      clock_mark("R", "z", 20),
+      clock_mark("D", "x", 0),
+      clock_mark("D", "y", sample.0),
+      clock_mark("D", "z", sample.1),
+    ]
+    let r = sync_clocks(m, [ce("R", 1)], "R", 0, 0)
+    assert_eq(r.devices[1].diagnosis, sample.2)
+    assert_eq(r.faults[0].excess_ms, Some(1000.0))
+  }
+}
+
+///|
+test "a contradiction can require a cycle with no individually bad direct pair" {
+  let m = [
+    clock_mark("R", "x", 0),
+    clock_mark("D", "x", 0),
+    clock_mark("D", "y", 1),
+    clock_mark("C", "y", 1),
+    clock_mark("C", "z", 2),
+    clock_mark("R", "z", 3),
+  ]
+  let r = sync_clocks(m, [ce("D", 1)], "R", 0, 0)
+  assert_eq(r.repair_candidates, ["C", "D"])
+  assert_true(!r.conflict.is_empty() && r.faults.is_empty())
+  let two = m +
+    [clock_mark("R", "w", 4), clock_mark("B", "x", 0), clock_mark("B", "w", 5)]
+  assert_true(
+    sync_clocks(two, [ce("D", 1)], "R", 0, 0).repair_candidates.is_empty(),
+  )
+}
+
+///|
+test "rounded timestamp itself must be certifiable at large epochs" {
+  let m = [clock_mark("R", "p", 1.0e18), clock_mark("D", "p", 0)]
+  let r = sync_clocks(m, [ce("D", 1)], "R", 0, 999)
+  assert_eq(r.reason, "uncertainty_exceeds_budget")
+  assert_eq(r.events[0].worst_error_ms, 1000)
+  assert_eq(r.events[0].latest_s, 1.0e18 + 128)
+  assert_true(fails_clock_error(() => ignore(r.timeline_chunks())))
+  let tiny = sync_clocks(
+    [clock_mark("R", "x", 0), clock_mark("D", "x", 0)],
+    [ce("D", 5.0e-324)],
+    "R",
+    0,
+    0,
+  )
+  assert_eq(tiny.events[0].aligned_time_s, 5.0e-324)
+}
+
+///|
+test "reject malformed joint inputs and session mixing" {
+  let a = clock_mark("A", "x", 1)
+  let e = ce("A", 1)
+  assert_true(fails_clock_error(() => ignore(sync_clocks([], [e], "A", 0, 0))))
+  assert_true(
+    fails_clock_error(() => ignore(sync_clocks([a, a], [e], "A", 0, 0))),
+  )
+  assert_true(
+    fails_clock_error(() => ignore(sync_clocks([a], [e, e], "A", 0, 0))),
+  )
+  assert_true(
+    fails_clock_error(() => ignore(sync_clocks([a], [e], "A", 1000000, 0))),
+  )
+  assert_true(fails_clock_error(() => ignore(sync_clocks([a], [e], "B", 0, 0))))
+  assert_true(
+    fails_clock_error(() => ignore(sync_clocks([a], [ce("D", 1)], "A", 0, 0))),
+  )
+  assert_true(
+    fails_clock_error(() => {
+      ignore(
+        sync_clocks_csv(
+          "clock,pulse_id,device_time_s\nA,p,0", "clock,device_time_s,id,session_id\nA,0,e,1",
+          "A", 0, 1,
+        ),
+      )
+    }),
+  )
+}

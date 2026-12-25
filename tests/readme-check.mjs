@@ -84,6 +84,13 @@ function checkQuickStartCommands() {
     const reportPath = join(work, 'alignment.json');
     writeFileSync(reportPath, JSON.stringify(aligned), 'utf8');
     assert.equal(JSON.parse(runCli('verify-receipt', reportPath, timeline)).passed, true);
+    const joint = ['sync', 'PLC', 'examples/sync-marks.csv', 'examples/sync-events.csv',
+      '--max-rate-ppm', '50', '--anchor-error-ms', '0.05', '--max-error-ms', '1'];
+    assert.match(runCli(...joint, '--html'), /多设备联合校准/);
+    const sync = JSON.parse(runCli(...joint, join(work, 'joint.csv'), '--receipt'));
+    assert.equal(sync.events[2].worst_error_ms, 0.55);
+    joint[2] = 'examples/sync-faults.csv';
+    assert.match(runExpecting(4, ...joint, '--html'), /冲突回路/);
     const network = ['network', 'examples/network-marks.csv', 'examples/network-queries.csv',
       '--max-rate-ppm', '50', '--anchor-error-ms', '0.05'];
     const delays = JSON.parse(runCli(...network));
@@ -177,4 +184,4 @@ for (const file of markdownFiles) {
 }
 const optionCount = checkOptionsDocumented();
 checkQuickStartCommands();
-console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 21 CLI flows.`);
+console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 24 CLI flows.`);

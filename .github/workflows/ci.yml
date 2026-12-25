@@ -60,6 +60,7 @@ jobs:
           moon run --target wasm-gc tests/acceptance > artifacts/acceptance.json
           moon run --target wasm-gc tests/reference > artifacts/reference.json
           for backend in js wasm-gc wasm native; do
+            moon run --target "$backend" tests/joint_reference > "artifacts/joint-$backend.json"
             moon run --target "$backend" tests/network_reference > "artifacts/network-$backend.json"
           done
           python tests/package_smoke.py

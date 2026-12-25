@@ -104,6 +104,10 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
     return
   }
   let options = parse_options(command, args[1:])
+  if command == "sync" {
+    run_sync(options)
+    return
+  }
   if command == "network" {
     guard options.paths is [marks, queries] &&
       options.probe is Some(policy) &&

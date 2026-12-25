@@ -35,13 +35,16 @@ def main():
             assert {"network.mbt", "network_graph.mbt", "network_csv.mbt", "examples/network/main.mbt",
                     "examples/network-marks.csv", "examples/network-queries.csv", "cmd/main/receipt.mbt",
                     "cmd/main/network_report.mbt", "cmd/main/report_style.mbt"} <= set(names)
+            assert {"joint.mbt", "joint_bounds.mbt", "joint_csv.mbt", "joint_diagnostics.mbt",
+                    "examples/sync/main.mbt", "examples/sync-marks.csv", "examples/sync-events.csv",
+                    "examples/sync-faults.csv", "cmd/main/joint_report.mbt"} <= set(names)
             package.extractall(library)
         consumer.mkdir()
         (workspace / "moon.work").write_text('members = ["library", "consumer"]\n', encoding="utf8")
         (consumer / "moon.mod").write_text(
             'name = "example/consumer"\nversion = "0.1.0"\n'
             f'import {{ "huahai29/moonclocksync@{version}" }}\n', encoding="utf8")
-        for example in ("audit", "stream", "network"):
+        for example in ("audit", "stream", "network", "sync"):
             for filename in ("main.mbt", "moon.pkg"):
                 shutil.copyfile(library / "examples" / example / filename, consumer / filename)
             targets = ("wasm-gc", "js") if example == "audit" else ("wasm-gc", "js", "wasm", "native")
@@ -57,6 +60,10 @@ def main():
                     assert data["markers"] == 191 and data["guidance"]["max_distance_s"] == 20
                     assert data["gap"] == data["overall"] == "insufficient"
                     assert abs(data["worst_ms"] - 2.45) < 1e-12, data
+                elif example == "sync":
+                    assert data["sync"]["status"] == "passed"
+                    assert data["sync"]["events"][1]["aligned_time_s"] == 107
+                    assert data["sync"]["events"][1]["worst_error_ms"] == 0.55
                 elif example == "network":
                     assert data["delay"]["status"] == "passed"
                     assert abs(data["delay"]["lower_ms"] - 4.69975) < 1e-12

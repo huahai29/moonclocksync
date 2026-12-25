@@ -16,6 +16,7 @@ let usage : String =
   #|  explain MODEL.json CHECK_REF.csv CHECK_DEV.csv --event N --max-error-ms NUMBER [--independent]
   #|  diff OLD.json NEW.json CHECK_REF.csv CHECK_DEV.csv --max-error-ms NUMBER [--independent]
   #|  audit, explain and diff accept --training REF.csv DEV.csv, --events DEVICE.csv and --session ID.
+  #|  sync REFERENCE MARKS.csv EVENTS.csv [NEW_TIMELINE.csv] --max-rate-ppm P --max-error-ms E [--anchor-error-ms J] [--html]
   #|  network MARKS.csv QUERIES.csv --max-rate-ppm P [--anchor-error-ms J] [--html]
   #|  inspect-staging DIRECTORY
   #|  verify-receipt REPORT.json TIMELINE.csv
@@ -106,7 +107,8 @@ fn parse_options(
   let accepts_audit = accepts_output ||
     command == "check-model" ||
     inspect_saved
-  let network = command == "network"
+  let joint = command == "sync"
+  let network = command == "network" || joint
   let mut html = false
   let probe = command == "probe-edges" || network
   let mut options = true
@@ -135,10 +137,10 @@ fn parse_options(
       "--auto" if accepts_mode => mode = Auto
       "--piecewise" if accepts_mode => mode = Piecewise
       "--html" if network => html = true
-      "--receipt" if accepts_output => receipt = true
-      "--portable-output" if accepts_output => portable_output = true
+      "--receipt" if accepts_output || joint => receipt = true
+      "--portable-output" if accepts_output || joint => portable_output = true
       "--refine" if accepts_edge => edge = { ..edge, refine: true, }
-      "--max-error-ms" if accepts_audit => {
+      "--max-error-ms" if accepts_audit || joint => {
         guard i < args.length() else {
           raise @clock.InvalidInput(arg, "Missing option value")
         }

@@ -355,6 +355,49 @@ class CliTest(unittest.TestCase):
         self.assertTrue(out.exists())
         self.run_cli(*cmd, status=2)
 
+    def test_joint_export_and_gate(self):
+        marks = ROOT / "examples/sync-marks.csv"
+        events = ROOT / "examples/sync-events.csv"
+        out = self.work / "timeline.csv"
+        args = ["sync", "PLC", "--max-rate-ppm", "50", "--anchor-error-ms", "0.05"]
+        for extra in ([], ["--max-error-ms", "1", "--receipt"], ["--max-error-ms", "1", out, "--html"],
+                      ["--max-error-ms", "1", "--strict"], ["--max-error-ms", "1", "--min-shared", "3"]):
+            self.run_cli(*args, marks, events, *extra, status=2)
+        report = self.json_cli(*args, marks, events, out, "--max-error-ms", "0.54", "--receipt", status=4)
+        self.assertEqual(report["reason"], "uncertainty_exceeds_budget")
+        self.assertNotIn("receipt", report)
+        self.assertFalse(out.exists())
+        args.extend(["--max-error-ms", "1"])
+        bad = self.json_cli(*args, ROOT / "examples/sync-faults.csv", events, out, status=4)
+        self.assertEqual(bad["reason"], "inconsistent_clocks")
+        self.assertEqual(bad["repair_candidates"], ["DAQ"])
+        self.assertFalse(out.exists())
+        report = self.json_cli(*args, marks, events, out, "--receipt")
+        payload = out.read_bytes()
+        self.assertEqual(report["receipt"]["sha256"], hashlib.sha256(payload).hexdigest())
+        rows = list(csv.DictReader(payload.decode().splitlines()))
+        self.assertEqual([r["id"] for r in rows], ["start", "sample", "frame", "stop"])
+        self.assertEqual(float(rows[2]["aligned_time_s"]), 107)
+        self.assertEqual(float(rows[2]["worst_error_ms"]), 0.55)
+        self.run_cli(*args, marks, events, out, status=2)
+        self.assertEqual(out.read_bytes(), payload)
+
+    def test_joint_escaped_html_and_reset(self):
+        marks = self.emit("marks.csv", ["clock", "pulse_id", "device_time_s"],
+                          [("<R>", "x", 1), ("D", "x", 2)])
+        events = self.emit("events.csv", ["clock", "id", "device_time_s"], [("D", "<script>", 3)])
+        args = ["sync", "<R>", marks, events, "--max-error-ms", "0", "--max-rate-ppm", "0", "--html"]
+        page = self.run_cli(*args).stdout
+        self.assertIn("&lt;script&gt;", page)
+        self.assertNotIn("<script>", page)
+        self.assertIn("&lt;R&gt;", page)
+        self.assertIn("default-src 'none'", page)
+        self.emit("marks.csv", ["clock", "pulse_id", "device_time_s"],
+                  [("<R>", "x", 1), ("D", "x", 2), ("D", "<script>", 0)])
+        page = self.run_cli(*args, status=4).stdout
+        self.assertIn("时间回退", page)
+        self.assertNotIn("<script>", page)
+
     def test_network_delay_limits_and_offline_html(self):
         inputs = ROOT / "examples" / "network-marks.csv"
         requests = ROOT / "examples" / "network-queries.csv"

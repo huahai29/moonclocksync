@@ -17,16 +17,8 @@ fn network_columns(
 }
 
 ///|
-/// Parse marks and signed delay requests. A session_id column is rejected
-/// to prevent accidentally joining a device timeline across a clock reset.
-pub fn bound_delays_csv(
-  marks_csv : String,
-  queries_csv : String,
-  max_rate_ppm : Double,
-  anchor_error_ms~ : Double = 0.0,
-) -> NetworkReport raise ClockError {
+fn read_clock_marks(marks_csv : String) -> Array[ClockMark] raise ClockError {
   let marks : Array[ClockMark] = []
-  let queries : Array[DelayQuery] = []
   let keys = ["clock", "pulse_id", "device_time_s"]
   read_csv_rows(
     single_chunk(marks_csv),
@@ -44,6 +36,20 @@ pub fn bound_delays_csv(
       })
     },
   )
+  marks
+}
+
+///|
+/// Parse marks and signed delay requests. A session_id column is rejected
+/// to prevent accidentally joining a device timeline across a clock reset.
+pub fn bound_delays_csv(
+  marks_csv : String,
+  queries_csv : String,
+  max_rate_ppm : Double,
+  anchor_error_ms~ : Double = 0.0,
+) -> NetworkReport raise ClockError {
+  let marks = read_clock_marks(marks_csv)
+  let queries : Array[DelayQuery] = []
   let fields = [
     "id", "from_clock", "from_s", "to_clock", "to_s", "min_ms", "max_ms",
   ]

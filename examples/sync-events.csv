@@ -1,0 +1,5 @@
+id,clock,device_time_s
+frame,Camera,55
+sample,DAQ,6.5
+start,PLC,100
+stop,PLC,120
