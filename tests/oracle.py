@@ -699,9 +699,32 @@ def verify_screening_boundaries(work: Path) -> None:
             assert result["continuity"]["breaks"] > 0
 
 
+def verify_offset_precision(work: Path) -> None:
+    """Rank exact binary64 offsets before rounding the residual to milliseconds."""
+    header = ["pulse_id", "device_time_s"]
+    for epoch, step, noise in [(1.7e9, 1, 1e-8), (1e18, 256, 1), (-1e18, 256, 1)]:
+        near = [i * step + (noise if i % 5 == 2 else 0) for i in range(10)]
+        far = [epoch + i * step for i in range(10)]
+        for xs, ys in [(near, far), (far, near)]:
+            ref = write_csv(work / "offset-r.csv", header, list(enumerate(ys)))
+            dev = write_csv(work / "offset-d.csv", header, list(enumerate(xs)))
+            result = json.loads(run_cli("verify", ref, dev))
+            offsets = [Fraction(y) - Fraction(x) for x, y in zip(xs, ys, strict=True)]
+            for fold, indices in [("first_fifth", {0, 1}), ("interleaved", {2, 7}),
+                                  ("middle_fifth", {4, 5}), ("final_fifth", {8, 9})]:
+                offset = median_exact([v for i, v in enumerate(offsets) if i not in indices])
+                errors = [abs(offsets[i] - offset) * 1000 for i in indices]
+                actual = result[fold]["offset_only"]
+                assert actual["max_ms"] == actual["p95_ms"] == float(max(errors))
+                assert actual["median_ms"] == float(median_exact(errors))
+            if step == 256:
+                assert result["interleaved"]["offset_only"]["max_ms"] == 1000
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="moonclocksync-oracle-") as temp_dir:
         work = Path(temp_dir)
+        verify_offset_precision(work)
         verify_numeric_boundaries(work)
         verify_edge_boundaries(work)
         verify_screening_boundaries(work)
@@ -717,7 +740,7 @@ def main() -> None:
         verify_saved_comparison(work)
         verify_phase_and_search(work)
         verify_sessions_and_continuity(work)
-    print("Oracle checks passed: binary64 limits, cancellation, edge boundaries, examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, marker grids, cyclic drift, saved-model differences, phase search, sessions and continuity.")
+    print("Oracle checks passed: exact offset ranking, binary64 limits, cancellation, edge boundaries, examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, marker grids, cyclic drift, saved-model differences, phase search, sessions and continuity.")
 
 
 if __name__ == "__main__":

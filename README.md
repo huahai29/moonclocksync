@@ -6,7 +6,7 @@ MoonClockSync 可以在采集前规划同步标记，在采集后离线对齐两
 
 时钟校准、同步脉冲匹配、CSV 处理和误差验证均由 MoonBit 实现。命令行工具使用 JavaScript 编译目标，并通过 Node.js 读写文件。工具可离线运行，无需安装第三方依赖包。
 
-文档导航：[接口契约与阈值](docs/接口契约.md) · [CLI 安全交付](docs/CLI安全交付.md) · [0.10.0 验收](docs/0.10.0验收.md) · [验证记录](docs/验证记录.md) · [更新记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md)
+[API 指南](docs/API指南.md) · [接口契约与阈值](docs/接口契约.md) · [CLI 安全交付](docs/CLI安全交付.md) · [性能基准](docs/性能基准.md) · [0.11.0 验收](docs/0.11.0验收.md) · [验证记录](docs/验证记录.md) · [更新记录](CHANGELOG.md) · [路线图](ROADMAP.md) · [贡献指南](CONTRIBUTING.md)
 
 ## 在 MoonBit 项目中使用
 
@@ -45,6 +45,16 @@ fn main {
 `calibrate` 用共有脉冲估计时差和速率。`model.apply` 映射到参考时间，`model.invert` 反查设备时间。若要判断换算结果能否达到指定精度，请用独立脉冲进行[严格验收](#严格验收)。
 
 `moon add` 将核心库加入项目。下文的 CLI、数据回放和测试命令在 [GitHub 源码仓库](https://github.com/huahai29/moonclocksync) 根目录中运行，CLI 还需要 Node.js 22.3 或更高版本。
+
+### 批量换算和分块读写
+
+0.11.0 起可以使用 `model.apply_many`、`model.invert_many` 批量换算时间戳，也可以用 `read_log_chunks` 逐块读入日志，再遍历 `timeline_chunks` 输出完整记录。`moon add` 获取已发布版本。若安装的版本较早，可在本仓库运行以下示例。
+
+```sh
+moon run --target native examples/stream
+```
+
+示例将 `[5, 1, 5]` 秒转换为 `[17, 13, 17]` 秒并反向核对，还检查了跨块的引号和换行。分块接口减少中间字符串和行缓存，拟合和排序仍需在内存中进行。
 
 ## 采集前要打多少个同步标记
 
@@ -125,17 +135,17 @@ moon run --target js cmd/main -- probe-edges examples/edge-reference.csv example
 
 | 模块 | 职责 | 关键文件 |
 | --- | --- | --- |
-| 解析与导出 | CSV 状态机、设备日志读写、时间轴排序导出 | `csv.mbt`、`log.mbt` |
-| 线性与筛选 | 居中 OLS、局部漂移 MAD 筛选、覆盖诊断 | `calibration.mbt`、`coverage.mbt` |
-| 分段与选型 | 等时窗口中位数节点、模型校验/反演、自动选型、四组留出验证 | `piecewise.mbt`、`model.mbt`、`automatic.mbt`、`verification.mbt` |
+| 解析与导出 | CSV 状态机、设备日志读写、时间轴排序导出 | `csv.mbt`、`log.mbt`、`timeline.mbt` |
+| 线性与筛选 | 居中 OLS、局部漂移 MAD 筛选、覆盖诊断 | `calibration.mbt`、`screening.mbt`、`screening_trend.mbt`、`coverage.mbt` |
+| 分段与选型 | 等时窗口中位数节点、模型校验/反演、自动选型、四组留出验证 | `piecewise.mbt`、`model.mbt`、`conversion.mbt`、`automatic.mbt`、`verification.mbt`、`extrapolation.mbt` |
 | 模型验收 | 用新脉冲检查已有模型，定位误差最大的脉冲和超限数量 | `model_check.mbt` |
 | 严格验收 | 证据覆盖、重用检查、时基中断和相邻周期错位提示 | `audit.mbt`、`continuity.mbt`、`phase.mbt` |
 | 逐事件判定 | 约束传播、最坏误差、精确整数比较 | `event_bounds.mbt`、`exact_clock.mbt` |
 | 已保存模型 | 报告重读、逐事件解释和模型差异 | `saved_audit.mbt`、`comparison.mbt` |
 | 多时段与小规模搜索 | 按会话校准与穷举配对 | `sessions.mbt`、`pairing_search.mbt` |
-| 无编号配对 | 脉冲沿日志解析、区间滑窗配对、迭代细化与有界外推 | `edge_log.mbt`、`edge_matching.mbt` |
+| 无编号配对 | 脉冲沿日志解析、区间滑窗配对、迭代细化与有界外推 | `edge_log.mbt`、`edge_matching.mbt`、`edge_bounds.mbt`、`edge_sweep.mbt`、`edge_extrapolation.mbt` |
 | 配置与版本 | 校准选项解析/校验、单一版本与源码指纹 | `options.mbt`、`version.mbt` |
-| 宿主与示例 | Node.js CLI 入口、纯 MoonBit 库示例 | `cmd/main/`、`examples/library/`、`examples/audit/` |
+| 宿主与示例 | Node.js CLI 入口、纯 MoonBit 库示例 | `cmd/main/`、`examples/library/`、`examples/audit/`、`examples/stream/` |
 
 ## 快速开始
 
@@ -150,6 +160,15 @@ moon test --target js
 `align` 将时间轴写入新文件，默认要求输出位置所在的本地文件系统支持硬链接。命令会在标准输出中打印 JSON 报告，其中包括 `generator` 溯源信息（版本与源码摘要）、校准模型、估算的时钟漂移（ppm）、脉冲计数、剔除的脉冲 ID、异常值阈值和有效校准区间。已有输出文件会受到保护（保证边界见[CLI 安全交付](docs/CLI安全交付.md)）。输入无效或校准失败时，命令以状态码 2 退出，并向标准错误输出报告原因。
 
 打开 `timeline.csv` 查看示例结果。控制器在 `43.0 s` 发出命令，设备在本地时间 `31.07 s` 记录到电流上升。10 对同步脉冲给出的时钟漂移约为 `+50 ppm`，映射后的电流上升时间为 `43.0715535 s`，两条事件相差约 **71.55 ms**。这个时间差包含设备和测量链路的延迟。
+
+需要核对文件交付时，可在 `align`、`align-edges`、`align-sessions` 或 `apply` 命令末尾加 `--receipt`。回执包含实际字节数、SHA-256、写入方式和同步状态。下面的命令使用新文件名，第二条只列出可能残留的暂存条目。
+
+```sh
+moon run --target js cmd/main -- align examples/reference.csv examples/device.csv checked-timeline.csv --receipt
+moon run --target js cmd/main -- inspect-staging .
+```
+
+CLI 要求输入为常规文件，拒绝直接传入符号链接。输出目录应由调用方控制。若报告输出遇到断管，退出码为 2，已生成的 CSV 可能仍然存在。
 
 ### 用另一组脉冲验收已保存的模型
 
@@ -248,9 +267,12 @@ moon test --target wasm -p huahai29/moonclocksync
 moon test --target native -p huahai29/moonclocksync
 moon run examples/library --target wasm-gc
 moon run examples/audit --target wasm-gc
+moon run examples/stream --target native
 moon run --target wasm-gc tests/acceptance
 moon run --target wasm-gc tests/reference
 python tests/package_smoke.py
+node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs tests/benchmark-check.test.mjs
+node scripts/benchmark.mjs --quick
 node scripts/coverage.mjs
 node tests/readme-check.mjs
 python tests/oracle.py
@@ -359,4 +381,4 @@ moon run --target js cmd/main -- verify-edges reference-edges.csv device-edges.c
 
 对上文首日的 IBL 数据做故障注入后，基准端删除了 44 个脉冲，设备端删除了 60 个脉冲，并加入 22 个误触发和 16 个重复触发。首末两个真实脉冲对作为锚点，使用 5 ms 容差，工具保留了 4,654 对正确配对，其中 4,652 对由工具推断。逐对与原始配对核对，错配为 0。结果对应这一次录制和这组注入条件。
 
-CSV 解析的状态机改编自采用 MIT 许可证的 moonplacement 项目。[moonplacement](https://github.com/huahai29/moonplacement)
+CSV 解析状态机改编自 MIT 许可的 [moonplacement](https://github.com/huahai29/moonplacement)，详见[第三方声明](THIRD_PARTY_NOTICES.md)。

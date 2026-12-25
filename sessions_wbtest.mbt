@@ -99,7 +99,7 @@ test "no silent mixing of explicit sessions, blank keys, or duplicate IDs" {
       side,
     )
   }
-  let rows = parse_csv(encode_timeline(combined, true), "timeline")
+  let rows = parse_csv(collect_csv(encode_timeline(combined, true)), "timeline")
   assert_eq(rows[1].fields[1], "reference")
   assert_eq(rows[1].fields[5], "A")
   assert_eq(rows[4].fields[5], "B")

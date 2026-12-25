@@ -1,27 +1,47 @@
-# CLI 安全交付与保证边界
+# CLI 时间轴写入与故障处理
 
-本文档说明 `align`、`align-edges`、`align-sessions` 和 `apply` 在写出时间轴 CSV 时的文件发布机制与保证范围。
+`align`、`align-edges`、`align-sessions` 和 `apply` 只写入新文件。严格模式先完成验收。退出码 3 或 4 时仅输出 JSON，不创建时间轴或暂存目录。多会话须全部通过，严格 `apply` 会检查所有待转换行，包括带脉冲编号的行。
 
-严格模式在创建暂存文件前完成验收。退出码 3 或 4 时仅输出 JSON，不写时间轴。多会话必须全部通过。严格 `apply` 对每个待转换行核查，包含带脉冲编号的行。Shell 重定向的标准输出文件由调用者管理，不受 CSV 防覆盖机制保护。
+## 保存并核对交付回执
 
-## 写入流程（`cmd/main/main.mbt::write_new`）
+```sh
+moon run --target js cmd/main -- align examples/reference.csv examples/device.csv timeline.csv --receipt
+moon run --target js cmd/main -- inspect-staging .
+```
 
-1. 在目标文件同级目录创建临时暂存目录 `.moonclocksync-*`；
-2. 以独占创建方式（`flag: 'wx'`，UTF-8）将完整 CSV 写入暂存文件 `timeline.csv`；
-3. 默认通过硬链接（`fs.linkSync`）将暂存文件发布到目标路径：
-   - 若目标路径已存在（包括常规文件、目录或符号链接），操作系统直接返回 `EEXIST` 并拒绝覆盖；
-   - 成功时目标路径一次性出现完整内容，避免其他读取方看到半截文件。
-4. 无论成功或失败，`finally` 均清理暂存文件与暂存目录。
+成功后，`--receipt` 会在原 JSON 根对象中增加 `receipt`。不传此选项时原有报告结构不变。回执随标准输出提供，程序不另写回执文件。若要留存，请将报告保存到单独的新文件。Shell 的重定向操作不受 CSV 防覆盖机制保护，切勿将标准输出重定向到输入文件或目标 CSV。
 
-## `--portable-output` 降级模式
+| 字段 | 含义 |
+| --- | --- |
+| `method` | `hard_link` 表示独占硬链接，`exclusive_copy` 表示显式允许的独占复制 |
+| `bytes` | 时间轴的实际 UTF-8 字节数，含行尾 |
+| `sha256` | 完整 CSV 字节的 SHA-256，小写十六进制。写入时计算，并从已打开的暂存文件读回核对。复制模式还会读回目标核对 |
+| `file_synced` | 文件描述符的 `fsync` 已成功返回。复制模式对暂存和目标文件都执行 |
+| `directory_sync` | `synced` 表示父目录同步调用成功，`unsupported` 表示当前平台或文件系统不支持。Windows 返回 `unsupported` |
+| `staging_cleaned` | 本次暂存文件和目录是否已移除。值为 `false` 时查看标准错误并巡检 |
 
-在不支持硬链接的文件系统（返回 `EPERM`、`ENOSYS`、`ENOTSUP`、`EOPNOTSUPP`、`EXDEV`、`EINVAL`）上：
+建议在接收端使用 PowerShell 的 `Get-FileHash -Algorithm SHA256 -LiteralPath timeline.csv` 或 Linux 的 `sha256sum timeline.csv`，对照回执中的校验值。对照时忽略十六进制字母大小写，保留原始文件的字节和换行。校验值不提供签名或来源认证。
 
-- 未显式传入 `--portable-output` 时，命令直接失败并提示更换输出路径或显式启用 `--portable-output`；
-- 显式传入 `--portable-output` 后，改用 `fs.copyFileSync(staging, path, COPYFILE_EXCL)` 独占复制，已有文件仍受保护。
+## 输入与输出
 
-## 明确不宣称的边界
+- 输入须为常规文件，拒绝文件自身是符号链接的路径。打开前、打开后和读完时核对文件身份、长度及修改时间。平台支持时还使用 `O_NOFOLLOW` 和 `O_NONBLOCK`。CSV 与配置文件上限为 8 MiB，保存的模型或报告上限为 64 MiB。
+- 读取时每次最多 64 KiB，使用严格的 UTF-8 流式解码。CSV 分块交给 MoonBit 状态机。最后一个字符不完整时会报错。JSON 输入仍需要完整解析。
+- MoonBit 在通过验收后排序，按块生成时间轴。拟合、排序和报告仍依赖内存中的记录，分块读写不解除输入上限。
+- 标准输出每批最多 16,384 个 UTF-16 码元，避免拆开代理对。管道积压时等待 `drain`，发生断管等写入错误时返回 2。JSON 内容在发送前已生成。
 
-- **非断电持久性保证**：暂存写入与发布未执行目录级 `fsync`，不宣称系统断电或内核崩溃下的持久化原子性；
-- **`--portable-output` 可见性**：独占复制过程不是原子替换，复制期间其他进程可能读取到尚未写完的文件；若复制中途因磁盘满等 I/O 错误中断，可能残留不完整的目标文件；
-- **非外部并发锁**：不针对同一输出目录存在恶意或外部并发篡改/竞争提供通用事务隔离。
+## 新文件如何出现
+
+1. 检查输出父目录和目标，拒绝解析到其他目录的符号链接或目录连接点。拒绝已存在的目标，包括悬空符号链接。后续创建仍以文件系统的独占语义为准。
+2. 在同级新建 `.moonclocksync-*` 暂存目录，以独占方式打开其中的 `timeline.csv`。循环处理短写，完成后同步文件并核对暂存目录、文件身份、长度与链接数。启用回执时读回校验失败会在发布前中止。
+3. 默认使用硬链接独占发布。其他进程抢先创建同名目标时，本次写入失败，已有目标保留。发布后复查目标身份。Linux 可用 `/proc/self/fd` 时经已打开的父目录描述符访问目标。
+4. 清理前重新核对暂存身份。检测到路径替换时跳过有风险的删除。最后在受支持的平台同步父目录。
+
+`--portable-output` 仅在硬链接失败并返回 `EPERM`、`ENOSYS`、`ENOTSUP`、`EOPNOTSUPP`、`EXDEV` 或 `EINVAL` 时允许降级。从原始描述符复制到独占创建的目标，并对目标执行同步。复制过程可见，故障可能留下不完整的目标。程序不会自动删除已创建的目标。
+
+## 退出码 2 时如何处理
+
+- 文件拒绝、输入校验或暂存写入失败时，检查错误原因和输出路径。
+- 出现 `CSV already published`、`CSV published but`、`output created but` 或 `output may be incomplete` 时，目标可能已经存在。先核对文件再决定是否换用新路径重跑。标准输出断开不会撤销已完成的文件交付。
+- `inspect-staging DIRECTORY` 只读检查该目录下名称以 `.moonclocksync-` 开头的条目，报告 `name` 和 `kind`（`directory`、`symlink` 或 `other`）。最多返回 1,000 项，超过时 `truncated` 为 `true`。不打开子目录，不递归，不清理。条目可能属于仍在运行的任务或其他程序。名称本身不能证明条目可删除。
+
+同步结果描述操作系统调用返回的状态。底层设备缓存、网络文件系统和电源故障仍会影响持久性。文件身份检查只能发现检查时可见的变化，无法提供外部恶意并发下的事务隔离。建议使用独占、受信任的输出目录。

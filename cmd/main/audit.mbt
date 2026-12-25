@@ -34,11 +34,6 @@ fn gate_passed(status : @clock.AuditStatus) -> Bool {
 }
 
 ///|
-fn load_sessions(path : String) -> @clock.SessionLog raise @clock.ClockError {
-  @clock.read_session_log(read_text(path), source=path)
-}
-
-///|
 fn run_sessions(
   reference : String,
   device : String,
@@ -49,7 +44,7 @@ fn run_sessions(
     Some((r, d)) => Some((load_sessions(r), load_sessions(d)))
     None => None
   }
-  let result = @clock.align_sessions(
+  let (report, chunks) = @clock.align_session_chunks(
     load_sessions(reference),
     load_sessions(device),
     mode=options.mode,
@@ -57,13 +52,13 @@ fn run_sessions(
     policy?=options.strict,
     evidence?,
   )
-  if result.report.status is Some(status) {
+  if report.status is Some(status) {
     ignore(gate_passed(status))
   }
-  if result.timeline_csv is Some(csv) {
-    publish_csv(output, csv, options.portable_output)
+  match chunks {
+    Some(csv) => publish_csv(output, csv, options, Json(report))
+    None => Json(report)
   }
-  Json(result.report)
 }
 
 ///|
@@ -83,7 +78,7 @@ fn apply_file(
   output : String,
   options : CommandOptions,
 ) -> Json raise @clock.ClockError {
-  let rows = @clock.read_device_log(read_text(device_path), source=device_path)
+  let rows = load(device_path, require_pulse_id=false)
   if options.strict is Some(policy) {
     guard !rows.is_empty() else {
       raise @clock.InvalidInput(device_path, "No rows to apply")
@@ -107,15 +102,12 @@ fn apply_file(
     if !gate_passed(audit.status) {
       return { "applied_rows": 0, "audit": Json(audit) }
     }
-    write_timeline([], rows, source.model, output, options.portable_output)
-    return { "applied_rows": Json(rows.length()), "audit": Json(audit) }
+    return write_timeline([], rows, source.model, output, options, {
+      "applied_rows": Json(rows.length()),
+      "audit": Json(audit),
+    })
   }
-  write_timeline(
-    [],
-    rows,
-    load_model(model_path),
-    output,
-    options.portable_output,
-  )
-  { "applied_rows": Json(rows.length()) }
+  write_timeline([], rows, load_model(model_path), output, options, {
+    "applied_rows": Json(rows.length()),
+  })
 }

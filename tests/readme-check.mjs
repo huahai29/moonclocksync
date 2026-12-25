@@ -69,7 +69,10 @@ function checkQuickStartCommands() {
     assert.equal(loss.recommended.markers, 380);
     assert.equal(loss.candidate.within_budget, false);
     const timeline = join(work, 'timeline.csv');
-    const aligned = JSON.parse(runCli('align', 'examples/reference.csv', 'examples/device.csv', timeline));
+    const aligned = JSON.parse(runCli('align', 'examples/reference.csv', 'examples/device.csv', timeline, '--receipt'));
+    assert.equal(aligned.receipt.bytes, readFileSync(timeline).length);
+    assert.equal(aligned.receipt.file_synced, true);
+    assert.deepEqual(JSON.parse(runCli('inspect-staging', work)).entries, []);
     assert.equal(aligned.matched_pulses, 10);
     assert.ok(Math.abs(aligned.drift_ppm - 50.0) < 1e-3);
 
@@ -151,6 +154,8 @@ const markdownFiles = [
   'README.md',
   'CHANGELOG.md',
   'CONTRIBUTING.md',
+  'ROADMAP.md',
+  'THIRD_PARTY_NOTICES.md',
   ...readdirSync(join(root, 'docs'))
     .filter(name => name.endsWith('.md'))
     .map(name => join('docs', name)),
@@ -161,4 +166,4 @@ for (const file of markdownFiles) {
 }
 const optionCount = checkOptionsDocumented();
 checkQuickStartCommands();
-console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 16 CLI flows.`);
+console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 17 CLI flows.`);

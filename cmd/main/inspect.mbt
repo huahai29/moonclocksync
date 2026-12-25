@@ -97,7 +97,7 @@ fn inspect_report(
   let events = match (options.event_path, session_id) {
     (None, _) => d
     (Some(path), Some(id)) => session_rows(path, id, models)
-    (Some(path), None) => @clock.read_device_log(read_text(path), source=path)
+    (Some(path), None) => load(path, require_pulse_id=false)
   }
   if options.event_path is Some(_) && !events.any(e => e.pulse_id.is_empty()) {
     raise @clock.InvalidInput(

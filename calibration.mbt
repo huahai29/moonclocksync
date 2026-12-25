@@ -1,4 +1,6 @@
 ///|
+/// InvalidInput identifies the input field and why it was rejected.
+/// CalibrationError indicates that a fit, prediction, or bound failed.
 pub(all) suberror ClockError {
   InvalidInput(String, String)
   CalibrationError(String)
@@ -27,6 +29,9 @@ pub struct ClockModel {
 }
 
 ///|
+/// Calibration result with the fitted clock and diagnostics. Times are in
+/// seconds, residual thresholds in milliseconds, and drift in parts per million.
+/// The coverage uses retained anchors. Continuity also checks rejected pulses.
 #derive(ToJson)
 pub struct Calibration {
   model : ClockModel
@@ -180,399 +185,6 @@ fn linear_fit(pairs : Array[Pair]) -> ClockModel raise ClockError {
 }
 
 ///|
-fn residual_estimates(
-  pairs : Array[Pair],
-  residuals : Array[Double],
-  i : Int32,
-  radius : Int32,
-) -> Array[Double] {
-  // Each neighbour influences just one estimate, including at either boundary.
-  let first = (i - radius).max(0).min(pairs.length() - 2 * radius - 1)
-  let estimates : Array[Double] = []
-  for j in 0..<radius {
-    let a = first + j
-    let b = first + j + radius
-    let a = if a >= i { a + 1 } else { a }
-    let b = if b >= i { b + 1 } else { b }
-    let span = pairs[b].reference_s - pairs[a].reference_s
-    if span > 0.0 && span.is_finite() {
-      let fraction = (pairs[i].reference_s - pairs[a].reference_s) / span
-      let estimate = if fraction < -2.0 {
-        residuals[a]
-      } else if fraction > 3.0 {
-        residuals[b]
-      } else {
-        residuals[a] + fraction * (residuals[b] - residuals[a])
-      }
-      if estimate.is_finite() {
-        estimates.push(estimate)
-      }
-    }
-  }
-  estimates
-}
-
-///|
-fn supported_trend(
-  pairs : Array[Pair],
-  residuals : Array[Double],
-  i : Int32,
-  radius : Int32,
-  limit : Double,
-) -> Double? {
-  // A shifted block leaves the short slopes inside it intact. Estimate
-  // the local rate first, then give every other pulse one vote for the
-  // intercept. Pairing distant neighbours instead can spoil two votes for
-  // each bad timestamp, especially when the window is one-sided.
-  let mut first = (i - radius).max(0).min(pairs.length() - 2 * radius - 1)
-  let mut last = first + 2 * radius
-  // A single gap longer than all other intervals combined makes a rate
-  // inferred across it unreliable. Only the target's own side may vote.
-  let span = pairs[last].reference_s - pairs[first].reference_s
-  guard span > 0.0 && span.is_finite() else { return None }
-  for j in first..<last {
-    if pairs[j + 1].reference_s - pairs[j].reference_s > span * 0.5 {
-      if j < i {
-        first = j + 1
-      } else {
-        last = j
-      }
-      break
-    }
-  }
-  guard last - first > radius else { return None }
-  let target = pairs[i].reference_s
-  let slopes : Array[Double] = []
-  for a in first..<(last - 2) {
-    let b = a + 3
-    if a == i || b == i {
-      continue
-    }
-    let span = pairs[b].reference_s - pairs[a].reference_s
-    let slope = (residuals[b] - residuals[a]) / span
-    if span > 0.0 && span.is_finite() && slope.is_finite() {
-      slopes.push(slope)
-    }
-  }
-  guard slopes.length() >= radius else { return None }
-  let slope = median_in_place(slopes)
-  let estimates : Array[Double] = []
-  for j in first..<(last + 1) {
-    if j != i {
-      let dt = target - pairs[j].reference_s
-      let projected = residuals[j] + dt * slope
-      if projected.is_finite() {
-        estimates.push(projected)
-      }
-    }
-  }
-  guard estimates.length() > radius else { return None }
-  let trend = median_in_place(estimates)
-  let mut support = 0
-  for estimate in estimates {
-    if (estimate - trend).abs() <= limit * 0.5 {
-      support += 1
-    }
-  }
-  // Require a majority of all 2*radius neighbours, even on invalid inputs.
-  if support > radius {
-    Some(trend)
-  } else {
-    None
-  }
-}
-
-///|
-// A short burst can corrupt two of the three local estimates at a healthy
-// neighbour, while its middle looks locally smooth. Recheck only such clusters.
-fn rescreen_bursts(
-  pairs : Array[Pair],
-  residuals : Array[Double],
-  deviations : Array[Double],
-  center : Double,
-  limit : Double,
-) -> Unit {
-  // At most 126 neighbours per suspect, independent of recording length.
-  let max_radius = ((pairs.length() - 1) / 2).min(63)
-  if max_radius < 5 {
-    return
-  }
-  // On either side of a jump, the local estimates move towards one another.
-  // Their signed deviations can differ by a full cutoff even if neither
-  // exceeds it alone. A smooth bend does not produce that reversal.
-  let suspects : Array[Int32] = []
-  for i, delta in deviations.iter2() {
-    let departure = (delta - center).abs()
-    if departure <= 0.25 * limit {
-      continue
-    }
-    let jump_left = i > 0 && (delta - deviations[i - 1]).abs() > limit
-    let jump_right = i + 1 < deviations.length() &&
-      (delta - deviations[i + 1]).abs() > limit
-    if departure > limit || jump_left || jump_right {
-      suspects.push(i)
-    }
-  }
-  let mut next = 0
-  while next < suspects.length() {
-    let first = suspects[next]
-    let mut last = first
-    next += 1
-    // Bound rechecking by the longest block the widest majority can resolve.
-    let reach = max_radius / 2
-    while next < suspects.length() && suspects[next] - last <= reach {
-      last = suspects[next]
-      next += 1
-    }
-    if first == last {
-      continue
-    }
-    let begin = if first < reach { 0 } else { first }
-    let end = if last + reach >= pairs.length() {
-      pairs.length()
-    } else {
-      last + 1
-    }
-    let radius = (2 * (end - begin) + 1).max(31).min(max_radius)
-    for i in begin..<end {
-      // Start far enough away to see both sides of the plateau. A curve or
-      // gap can make that vote inconclusive, in which case try a shorter span.
-      let mut consensus = supported_trend(pairs, residuals, i, radius, limit)
-      if consensus is None && radius > 15 {
-        consensus = supported_trend(pairs, residuals, i, 15, limit)
-      }
-      if consensus is Some(trend) {
-        deviations[i] = residuals[i] - trend
-      }
-    }
-  }
-}
-
-///|
-// Two adjacent faults can dominate the MAD of the six-neighbour estimates
-// in very short logs. Try a Theil-Sen line (at most 276 slopes), only when
-// 3/4 of the pulses closely agree and the rest form one distinct plateau.
-fn short_plateau(
-  pairs : Array[Pair],
-  ref_origin : Double,
-  dev_origin : Double,
-  options : CalibrationOptions,
-) -> Array[Double]? {
-  let n = pairs.length()
-  guard n >= 8 && n <= 24 else { return None }
-  let slopes : Array[Double] = []
-  let spacings : Array[Double] = []
-  for i in 1..<n {
-    spacings.push(pairs[i].device_s - pairs[i - 1].device_s)
-    for j in 0..<i {
-      let slope = (pairs[i].reference_s - pairs[j].reference_s) /
-        (pairs[i].device_s - pairs[j].device_s)
-      guard slope > 0.0 && slope.is_finite() else { return None }
-      slopes.push(slope)
-    }
-  }
-  // A smooth rate change across a long silence can look like a jump.
-  let spacing = median_in_place(spacings)
-  guard spacings[n - 2] <= spacing * options.long_gap_multiplier else {
-    return None
-  }
-  let rate = median_in_place(slopes)
-  let values = pairs.map(pair => {
-    pair.reference_s - ref_origin - rate * (pair.device_s - dev_origin)
-  })
-  let center = median_in_place(values.copy())
-  let floor_s = options.outlier_floor_ms / 1_000.0
-  let mut first = -1
-  let mut width = 0
-  for i, value in values.iter2() {
-    let delta = (value - center).abs()
-    if delta <= floor_s * 0.5 {
-      continue
-    }
-    if first < 0 {
-      first = i
-    }
-    guard i == first + width &&
-      delta > 2.0 * floor_s &&
-      (value - values[first]).abs() <= floor_s * 0.5 else {
-      return None
-    }
-    width += 1
-  }
-  if width >= 2 && width <= n / 4 {
-    Some(values)
-  } else {
-    None
-  }
-}
-
-///|
-// Two pulses isolated by a long silence still measure a local rate. Distant
-// neighbours can outvote both. Check the bridge against linear rate drift
-// using secant rates measured at the midpoints of the flanking intervals.
-fn restore_gap_pair(
-  pairs : Array[Pair],
-  deviations : Array[Double],
-  center : Double,
-  limit : Double,
-  gap_multiplier : Double,
-  leading : Bool,
-) -> Unit {
-  guard pairs.length() >= 7 else { return }
-  let i = if leading { 0 } else { pairs.length() - 2 }
-  guard (deviations[i] - center).abs() > limit &&
-    (deviations[i + 1] - center).abs() > limit else {
-    return
-  }
-  let j = if leading { 0 } else { i - 2 }
-  let accepted = if leading { 2 } else { j }
-  guard (deviations[accepted] - center).abs() <= limit &&
-    (deviations[accepted + 1] - center).abs() <= limit else {
-    return
-  }
-  let a = pairs[j]
-  let b = pairs[j + 1]
-  let c = pairs[j + 2]
-  let d = pairs[j + 3]
-  let left = b.device_s - a.device_s
-  let gap = c.device_s - b.device_s
-  let right = d.device_s - c.device_s
-  guard left > 0.0 && right > 0.0 && gap > gap_multiplier * left.max(right) else {
-    return
-  }
-  let before = (b.reference_s - a.reference_s) / left
-  let after = (d.reference_s - c.reference_s) / right
-  let weight = (gap + left) / (2.0 * gap + left + right)
-  let rate = before + weight * (after - before)
-  let error = (c.reference_s - b.reference_s - rate * gap).abs()
-  if before > 0.0 &&
-    after > 0.0 &&
-    (before - after).abs() <= 0.001 * before.min(after) &&
-    error <= limit {
-    deviations[i] = center
-    deviations[i + 1] = center
-  }
-}
-
-///|
-/// Screen departures from the local drift curve, using a robust common rate
-/// and two independent time origins to keep the residuals well-scaled.
-fn screen_pairs(
-  pairs : Array[Pair],
-  options : CalibrationOptions,
-) -> (Array[Pair], Array[String], Double?) raise ClockError {
-  let half = pairs.length() / 2
-  if half < 3 {
-    return (pairs, [], None)
-  }
-  let slopes : Array[Double] = []
-  for i in 0..<half {
-    let early = pairs[i]
-    let late = pairs[i + pairs.length() - half]
-    let slope = (late.reference_s - early.reference_s) /
-      (late.device_s - early.device_s)
-    if slope.is_finite() && slope > 0.0 {
-      slopes.push(slope)
-    }
-  }
-  guard slopes.length() > half / 2 else {
-    raise CalibrationError(
-      "Shared pulses cannot establish a reliable positive clock rate",
-    )
-  }
-  let rate = median_in_place(slopes)
-  let ref_origin = median_in_place(pairs.map(pair => pair.reference_s))
-  let dev_origin = median_in_place(pairs.map(pair => pair.device_s))
-  let candidates : Array[Pair] = []
-  let residuals : Array[Double] = []
-  let candidate_indices : Array[Int32] = []
-  for i, pair in pairs.iter2() {
-    let residual = pair.reference_s -
-      ref_origin -
-      rate * (pair.device_s - dev_origin)
-    if residual.is_finite() {
-      candidates.push(pair)
-      residuals.push(residual)
-      candidate_indices.push(i)
-    }
-  }
-  guard candidates.length() >= 3 else {
-    raise CalibrationError(
-      "At least 3 shared pulses with finite residuals are required",
-    )
-  }
-  let plateau = short_plateau(candidates, ref_origin, dev_origin, options)
-  let deviations = if plateau is Some(values) {
-    values
-  } else {
-    let residual_center = median_in_place(residuals.copy())
-    Array::makei(candidates.length(), i => {
-      let estimates = if candidates.length() >= 7 {
-        residual_estimates(candidates, residuals, i, 3)
-      } else {
-        []
-      }
-      let trend = if estimates.length() >= 2 {
-        median_in_place(estimates)
-      } else {
-        residual_center
-      }
-      residuals[i] - trend
-    })
-  }
-  let finite_deviations = deviations.filter(value => value.is_finite())
-  guard finite_deviations.length() >= 3 else {
-    raise CalibrationError(
-      "At least 3 shared pulses with finite local deviations are required",
-    )
-  }
-  let center = median_in_place(finite_deviations)
-  let mad = median_in_place(
-    finite_deviations.map(value => (value - center).abs()),
-  )
-  let limit = (options.mad_multiplier * 1.4826 * mad).max(
-    options.outlier_floor_ms / 1_000.0,
-  )
-  let cutoff_ms = limit * 1_000.0
-  guard cutoff_ms.is_finite() else {
-    raise CalibrationError("Pulse screening cutoff overflowed")
-  }
-  let span = candidates[candidates.length() - 1].reference_s -
-    candidates[0].reference_s
-  let accepted = inclusive_limit(limit, span)
-  if plateau is None {
-    rescreen_bursts(candidates, residuals, deviations, center, accepted)
-    for leading in [true, false] {
-      restore_gap_pair(
-        candidates,
-        deviations,
-        center,
-        accepted,
-        options.long_gap_multiplier,
-        leading,
-      )
-    }
-  }
-  let inliers : Array[Pair] = []
-  let rejected : Array[String] = []
-  let mut candidate = 0
-  for i, pair in pairs.iter2() {
-    if candidate < candidate_indices.length() &&
-      candidate_indices[candidate] == i {
-      if (deviations[candidate] - center).abs() <= accepted {
-        inliers.push(pair)
-      } else {
-        rejected.push(pair.id)
-      }
-      candidate += 1
-    } else {
-      rejected.push(pair.id)
-    }
-  }
-  (inliers, rejected, Some(cutoff_ms))
-}
-
-///|
 priv struct ScreenedFit {
   inliers : Array[Pair]
   linear : ClockModel
@@ -650,7 +262,9 @@ fn calibrate_with(
 }
 
 ///|
-/// Fit a single clock rate after screening implausible pulses.
+/// Pair logs by nonempty pulse ID and map device time to reference time.
+/// Requires three ordered, usable pairs. At six or more pairs, screening
+/// precedes the least-squares fit. The result includes all rejected IDs.
 pub fn calibrate(
   reference : Array[Event],
   device : Array[Event],
@@ -659,7 +273,9 @@ pub fn calibrate(
 }
 
 ///|
-/// Fit a screened clock rate and piecewise residual corrections.
+/// Fit a clock with local corrections on top of the screened linear fit.
+/// At least three populated windows must survive. If local corrections are
+/// unsupported or would reverse time, this function raises ClockError.
 pub fn calibrate_piecewise(
   reference : Array[Event],
   device : Array[Event],

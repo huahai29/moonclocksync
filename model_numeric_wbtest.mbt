@@ -185,3 +185,58 @@ test "plain and strict readers reject competing or malformed model wrappers" {
     assert_true(fails_clock_error(() => ignore(read_audit_source(source))))
   }
 }
+
+///|
+test "checked conversions preserve order and are identical to scalar calls on every branch" {
+  let piece = read_clock_model({
+    "device_origin_s": 0,
+    "reference_origin_s": 0,
+    "rate": 2,
+    "start_rate": 4,
+    "end_rate": 1,
+    "correction_knots": [
+      { "device_time_s": -2, "correction_s": -1 },
+      { "device_time_s": 0, "correction_s": 0 },
+      { "device_time_s": 3, "correction_s": 2 },
+    ],
+  })
+  let raw = [1.0e308, 4.0, -2.0, 3.0, 1.5, 0.0, -1.0, 1.5, -4.0, 1.0e308]
+  for
+    model in [
+      piece,
+      audit_identity(),
+      {
+        ..audit_identity(),
+        device_origin_s: 1.0e18,
+        reference_origin_s: 5.0e17,
+        rate: 0.5,
+      },
+    ] {
+    let data = raw[1:9]
+    let values = model.apply_many(data)
+    let back = model.invert_many(values[:])
+    for i, t in data.iter2() {
+      assert_eq(values[i], model.apply(t))
+      assert_eq(back[i], model.invert(values[i]))
+      assert_eq(back[i], t)
+    }
+    assert_true(model.apply_many([]).is_empty())
+    assert_true(model.invert_many([]).is_empty())
+  }
+}
+
+///|
+test "invalid models, nonfinite times and overflows fail before returning a batch" {
+  let clock = audit_identity()
+  let broken = { ..clock, rate: 0.0, }
+  assert_true(fails_clock_error(() => ignore(broken.apply_many([]))))
+  assert_true(fails_clock_error(() => ignore(broken.invert_many([]))))
+  for bad in [0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0] {
+    assert_true(fails_clock_error(() => ignore(clock.apply_many([0, bad]))))
+    assert_true(fails_clock_error(() => ignore(clock.invert_many([0, bad]))))
+  }
+  let fast = { ..clock, rate: 2.0, }
+  let slow = { ..clock, rate: 0.5, }
+  assert_true(fails_clock_error(() => ignore(fast.apply_many([0, 1.0e308]))))
+  assert_true(fails_clock_error(() => ignore(slow.invert_many([0, -1.0e308]))))
+}

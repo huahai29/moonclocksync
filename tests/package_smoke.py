@@ -26,29 +26,38 @@ def main():
             for name in names:
                 parts = PurePosixPath(name).parts
                 assert parts and not name.startswith("/") and "\\" not in name and ":" not in name
-                assert ".." not in parts and parts[0] not in {"_build", ".git", "tests", "scripts", "artifacts"}
+                assert ".." not in parts and parts[0] not in {"_build", ".git", ".github", ".moon", ".mooncakes", "tests", "scripts", "artifacts"}
                 assert package.read(name) == (ROOT / name).read_bytes(), name
             assert {"moon.mod", "moon.pkg", "README.md", "LICENSE", "pkg.generated.mbti"} <= set(names)
             assert {"planning.mbt", "drift.mbt", "cmd/main/plan.mbt", "examples/audit/main.mbt"} <= set(names)
+            assert {"conversion.mbt", "timeline.mbt", "examples/stream/main.mbt",
+                    "examples/stream/moon.pkg", "THIRD_PARTY_NOTICES.md"} <= set(names)
             package.extractall(library)
         consumer.mkdir()
-        for filename in ("main.mbt", "moon.pkg"):
-            shutil.copyfile(library / "examples" / "audit" / filename, consumer / filename)
         (workspace / "moon.work").write_text('members = ["library", "consumer"]\n', encoding="utf8")
         (consumer / "moon.mod").write_text(
             'name = "example/consumer"\nversion = "0.1.0"\n'
             f'import {{ "huahai29/moonclocksync@{version}" }}\n', encoding="utf8")
-        for target in ("wasm-gc", "js"):
-            completed = subprocess.run(["moon", "run", ".", "--target", target, "--frozen"],
-                                       cwd=consumer, capture_output=True, text=True, encoding="utf8", timeout=180)
-            if completed.returncode:
-                raise RuntimeError(completed.stderr)
-            data = json.loads(completed.stdout)
-            assert data["version"] == version and data["near"] == "passed"
-            assert data["markers"] == 191 and data["guidance"]["max_distance_s"] == 20
-            assert data["gap"] == data["overall"] == "insufficient"
-            assert abs(data["worst_ms"] - 2.45) < 1e-12, data
-            print(f"Fresh {target} consumer of {archive.name} passed ({len(names)} entries)")
+        for example in ("audit", "stream"):
+            for filename in ("main.mbt", "moon.pkg"):
+                shutil.copyfile(library / "examples" / example / filename, consumer / filename)
+            targets = ("wasm-gc", "js") if example == "audit" else ("wasm-gc", "js", "wasm", "native")
+            for target in targets:
+                completed = subprocess.run(["moon", "run", ".", "--target", target, "--frozen"],
+                                           cwd=consumer, capture_output=True, text=True, encoding="utf8", timeout=180)
+                if completed.returncode:
+                    raise RuntimeError(completed.stderr)
+                data = json.loads(completed.stdout)
+                assert data["version"] == version
+                if example == "audit":
+                    assert data["near"] == "passed"
+                    assert data["markers"] == 191 and data["guidance"]["max_distance_s"] == 20
+                    assert data["gap"] == data["overall"] == "insufficient"
+                    assert abs(data["worst_ms"] - 2.45) < 1e-12, data
+                else:
+                    assert data["aligned_s"] == [17, 13, 17] and data["original_s"] == [5, 1, 5]
+                    assert data["csv_code_units"] > 0
+                print(f"Fresh {target} {example} consumer of {archive.name} passed ({len(names)} entries)")
 
 
 if __name__ == "__main__":

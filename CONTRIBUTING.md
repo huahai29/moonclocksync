@@ -5,7 +5,7 @@
 ## 环境要求
 
 - MoonBit SDK（`moonc >= 0.10.16`，CI 固定版本见 `.moonbit-version`）
-- Node.js 22+
+- Node.js 22.3+
 - Python 3.10+（仅用于 CLI 测试、发布包验证、独立数值对照和可选 IBL 数据下载，无第三方依赖）
 
 ## 提交前检查
@@ -24,10 +24,12 @@ moon test --target wasm -p huahai29/moonclocksync
 moon test --target native -p huahai29/moonclocksync
 moon run examples/library --target wasm-gc
 moon run examples/audit --target wasm-gc
+moon run examples/stream --target native
 moon run --target wasm-gc tests/acceptance
 moon run --target wasm-gc tests/reference
 python tests/package_smoke.py
-node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs
+node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs tests/benchmark-check.test.mjs
+node scripts/benchmark.mjs --quick
 node scripts/coverage.mjs
 node tests/readme-check.mjs
 python tests/oracle.py

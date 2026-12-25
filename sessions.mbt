@@ -58,7 +58,16 @@ pub fn read_session_log(
   input : String,
   source~ : String = "sessions",
 ) -> SessionLog raise ClockError {
-  { groups: read_groups(input, source, false, true), }
+  read_session_log_chunks(single_chunk(input), source~)
+}
+
+///|
+/// Parse one chunked log. Pulse IDs remain unique across chunks in each session.
+pub fn read_session_log_chunks(
+  next : () -> String? raise ClockError,
+  source~ : String = "sessions",
+) -> SessionLog raise ClockError {
+  { groups: read_groups(next, source, false, true), }
 }
 
 ///|
@@ -118,6 +127,28 @@ pub fn align_sessions(
   policy? : AuditPolicy,
   evidence? : (SessionLog, SessionLog),
 ) -> SessionAlignment raise ClockError {
+  let (report, chunks) = align_session_chunks(
+    reference,
+    device,
+    mode~,
+    options~,
+    policy?,
+    evidence?,
+  )
+  { report, timeline_csv: chunks.map(collect_csv), }
+}
+
+///|
+/// Return the session report and a single sorted CSV stream. When any
+/// strict check fails, no stream is available, even for successful sessions.
+pub fn align_session_chunks(
+  reference : SessionLog,
+  device : SessionLog,
+  mode~ : CalibrationMode = Linear,
+  options~ : CalibrationOptions = CalibrationOptions::default(),
+  policy? : AuditPolicy,
+  evidence? : (SessionLog, SessionLog),
+) -> (SessionReport, Iter[String]?) raise ClockError {
   let ids = reference.ids()
   guard !ids.is_empty() && ids == device.ids() else {
     raise InvalidInput(
@@ -169,7 +200,7 @@ pub fn align_sessions(
     }
     sessions.push({ session_id: id, calibration: fit, audit, })
   }
-  let timeline_csv = if status is None || status == Some(Passed) {
+  let chunks = if status is None || status == Some(Passed) {
     let events = []
     for result in sessions {
       let id = result.session_id
@@ -185,5 +216,5 @@ pub fn align_sessions(
   } else {
     None
   }
-  { report: { sessions, status, }, timeline_csv, }
+  ({ sessions, status, }, chunks)
 }

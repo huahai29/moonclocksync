@@ -1,88 +1,4 @@
 ///|
-extern "js" fn read_utf8(path : String, limit_mib : Int32) -> String =
-  #| (path, limitMib) => {
-  #|   try {
-  #|     const fs = process.getBuiltinModule('node:fs');
-  #|     const fd = fs.openSync(path, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
-  #|     try {
-  #|       const stat = fs.fstatSync(fd);
-  #|       const limit = limitMib * 1024 * 1024;
-  #|       if (!stat.isFile()) throw new Error('expected a regular file');
-  #|       if (stat.size > limit) throw new Error('input exceeds ' + limitMib + ' MiB');
-  #|       let bytes = Buffer.allocUnsafe(stat.size + 1);
-  #|       let size = 0;
-  #|       for (;;) {
-  #|         const count = fs.readSync(fd, bytes, size, bytes.length - size, null);
-  #|         if (!count) break;
-  #|         size += count;
-  #|         if (size > limit) throw new Error('input exceeds ' + limitMib + ' MiB');
-  #|         if (size === bytes.length) {
-  #|           const grown = Buffer.allocUnsafe(Math.min(limit + 1, Math.max(size * 2, 4096)));
-  #|           bytes.copy(grown, 0, 0, size);
-  #|           bytes = grown;
-  #|         }
-  #|       }
-  #|       return 'T' + new TextDecoder('utf-8', {fatal:true}).decode(bytes.subarray(0, size));
-  #|     } finally { fs.closeSync(fd); }
-  #|   } catch (error) { return 'E' + error.message; }
-  #| }
-
-///|
-extern "js" fn write_new(
-  path : String,
-  contents : String,
-  portable : Bool,
-) -> String =
-  #| (path, contents, portable) => {
-  #|   try {
-  #|     if (!path) throw new Error('output path must not be empty');
-  #|     const fs = process.getBuiltinModule('node:fs');
-  #|     const paths = process.getBuiltinModule('node:path');
-  #|     const folder = fs.mkdtempSync(paths.join(paths.dirname(path), '.moonclocksync-'));
-  #|     const staging = paths.join(folder, 'timeline.csv');
-  #|     try {
-  #|       fs.writeFileSync(staging, contents, {encoding:'utf8', flag:'wx'});
-  #|       try { fs.linkSync(staging, path); }
-  #|       catch (error) {
-  #|         if (!['EPERM','ENOSYS','ENOTSUP','EOPNOTSUPP','EXDEV','EINVAL'].includes(error.code)) throw error;
-  #|         if (!portable) throw new Error('hard-link publication failed (' + error.code + '); choose a different output location or use --portable-output');
-  #|         fs.copyFileSync(staging, path, fs.constants.COPYFILE_EXCL);
-  #|       }
-  #|     } finally {
-  #|       try { if (fs.existsSync(staging)) fs.unlinkSync(staging); } finally { fs.rmdirSync(folder); }
-  #|     }
-  #|     return '';
-  #|   } catch (error) { return error.message; }
-  #| }
-
-///|
-extern "js" fn print_error(message : String) -> Unit = "(message) => console.error(message)"
-
-///|
-// Let Node finish flushing the report, including long pulse IDs, before exit.
-extern "js" fn set_exit_code(code : Int32) -> Unit = "(code) => { process.exitCode = code; }"
-
-///|
-fn read_text(
-  path : String,
-  limit_mib~ : Int32 = 8,
-) -> String raise @clock.ClockError {
-  let result = read_utf8(path, limit_mib)
-  guard result.strip_prefix("T") is Some(csv) else {
-    raise @clock.InvalidInput(
-      path,
-      result.strip_prefix("E").unwrap_or(result[:]).to_owned(),
-    )
-  }
-  csv.to_owned()
-}
-
-///|
-fn load(path : String) -> Array[@clock.Event] raise @clock.ClockError {
-  @clock.read_log(read_text(path), source=path)
-}
-
-///|
 fn with_generator(report : Json) -> Json {
   match report {
     Object(fields) => {
@@ -114,28 +30,6 @@ fn load_model(path : String) -> @clock.ClockModel raise @clock.ClockError {
 }
 
 ///|
-fn write_timeline(
-  reference : Array[@clock.Event],
-  device : Array[@clock.Event],
-  model : @clock.ClockModel,
-  output : String,
-  portable : Bool,
-) -> Unit raise @clock.ClockError {
-  let csv = @clock.timeline_csv(reference, device, model)
-  publish_csv(output, csv, portable)
-}
-
-///|
-fn publish_csv(
-  output : String,
-  csv : String,
-  portable : Bool,
-) -> Unit raise @clock.ClockError {
-  let error = write_new(output, csv, portable)
-  guard error.is_empty() else { raise @clock.InvalidInput(output, error) }
-}
-
-///|
 fn align(
   reference : Array[@clock.Event],
   device : Array[@clock.Event],
@@ -163,14 +57,7 @@ fn align(
       return report
     }
   }
-  write_timeline(
-    reference,
-    device,
-    fitted.model,
-    output,
-    options.portable_output,
-  )
-  report
+  write_timeline(reference, device, fitted.model, output, options, report)
 }
 
 ///|
@@ -182,9 +69,9 @@ fn match_edge_files(
   options : CommandOptions,
 ) -> @clock.EdgeMatch raise @clock.ClockError {
   @clock.match_edges_configured(
-    @clock.read_edge_log(read_text(reference), source=reference),
-    @clock.read_edge_log(read_text(device), source=device),
-    @clock.read_pulse_anchors(read_text(anchors), source=anchors),
+    load_edges(reference),
+    load_edges(device),
+    load_anchors(anchors),
     parse_number(tolerance, "tolerance_ms"),
     options.edge,
   )
@@ -194,11 +81,11 @@ fn match_edge_files(
 fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
   match args {
     [] | ["-h"] | ["--help"] => {
-      println(usage)
+      print_report(usage, false)
       return
     }
     ["--version"] => {
-      println(@clock.version())
+      print_report(@clock.version(), false)
       return
     }
     _ => ()
@@ -213,11 +100,12 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
       ) {
       set_exit_code(3)
     }
-    println(with_generator(Json(plan)).stringify(indent=2))
+    print_report(with_generator(Json(plan)).stringify(indent=2), false)
     return
   }
   let options = parse_options(command, args[1:])
   let report : Json = match (command, options.paths) {
+    ("inspect-staging", [directory]) => inspect_staging(directory)
     ("align", [reference, device, output]) =>
       align(load(reference), load(device), output, options)
     ("align-sessions", [reference, device, output]) =>
@@ -241,8 +129,8 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
       }
       Json(
         @clock.probe_edges(
-          @clock.read_edge_log(read_text(reference), source=reference),
-          @clock.read_edge_log(read_text(device), source=device),
+          load_edges(reference),
+          load_edges(device),
           ppm,
           min_shared=policy.min_shared,
           anchor_error_ms=policy.anchor_error_ms,
@@ -314,7 +202,7 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
     }
     _ => raise @clock.InvalidInput("arguments", usage)
   }
-  println(with_generator(report).stringify(indent=2))
+  print_report(with_generator(report).stringify(indent=2), options.published)
 }
 
 ///|

@@ -17,33 +17,28 @@ priv struct CsvRow {
 }
 
 ///|
-fn csv_row(
-  rows : Array[CsvRow],
-  fields : Array[String],
-  width : Int32,
-  blank : Bool,
-  line : Int32,
-  source : String,
-) -> Unit raise ClockError {
-  if blank {
-    return
+// Adapt the original string entry points to the same pull parser.
+fn single_chunk(input : String) -> () -> String? raise ClockError {
+  let mut ready = true
+  () => {
+    if ready {
+      ready = false
+      Some(input)
+    } else {
+      None
+    }
   }
-  if rows.length() >= 100_001 {
-    raise InvalidInput(source, "CSV exceeds 100000 data rows")
-  }
-  rows.push({ line, width, fields, })
 }
 
 ///|
-fn parse_csv(
-  input : String,
+// Keep the incomplete field, its row and a projection mask. Callback errors
+// stop the producer immediately. An empty chunk is data, never EOF.
+fn scan_csv(
+  next : () -> String? raise ClockError,
   source : String,
-  keep~ : Array[String] = [],
-) -> Array[CsvRow] raise ClockError {
-  if input.length() > 8_388_608 {
-    raise InvalidInput(source, "CSV exceeds 8388608 code units")
-  }
-  let rows : Array[CsvRow] = []
+  keep : Array[String],
+  emit : (CsvRow) -> Unit raise ClockError,
+) -> Unit raise ClockError {
   let mut fields : Array[String] = []
   let cell = StringBuilder()
   let mut mask : Array[Bool] = []
@@ -53,145 +48,156 @@ fn parse_csv(
   let mut line = 1
   let mut row_line = 1
   let mut after_cr = false
-  for index, ch in input.iter2() {
-    if index == 0 && ch == '\u{FEFF}' {
-      continue
+  let mut units = 0
+  let mut rows = 0
+  let mut nonblank = false
+  while true {
+    let chunk = next()
+    // A synthetic newline flushes the last unterminated record without
+    // treating a CR at a chunk boundary as a second newline.
+    if chunk is None && state == Quoted {
+      raise InvalidInput(source, "Unclosed quote from line \{row_line}")
     }
-    if after_cr {
-      after_cr = false
-      if ch == '\n' {
+    let input = chunk.unwrap_or("\n")
+    if chunk is Some(_) && input.length() > 8_388_608 - units {
+      raise InvalidInput(source, "CSV exceeds 8388608 code units")
+    }
+    for index, ch in input.iter2() {
+      if units == 0 && index == 0 && ch == '\u{FEFF}' {
         continue
       }
-    }
-    match ch {
-      '\r' | '\n' => {
-        if state == Quoted {
-          if selected || column == 0 {
-            cell.write_char('\n')
-          }
-        } else {
-          let text = if selected || column == 0 { cell.to_string() } else { "" }
-          if selected {
-            fields.push(text)
-          }
-          let blank = column == 0 && state != Closed && text.trim().is_empty()
-          csv_row(rows, fields, column + 1, blank, row_line, source)
-          if mask.is_empty() && rows.length() == 1 && !keep.is_empty() {
-            mask = rows[0].fields.map(field => {
-              keep.contains(field.trim().to_owned())
-            })
-          }
-          fields = []
-          cell.reset()
-          column = 0
-          selected = mask.is_empty() || mask[0]
-          state = Start
-          row_line = line + 1
+      if after_cr {
+        after_cr = false
+        if ch == '\n' {
+          continue
         }
-        line += 1
-        after_cr = ch == '\r'
       }
-      ',' if state != Quoted => {
-        if selected {
-          fields.push(cell.to_string())
-        }
-        column += 1
-        if column >= 256 {
-          raise InvalidInput(source, "Line \{row_line} exceeds 256 columns")
-        }
-        cell.reset()
-        selected = mask.is_empty() || (column < mask.length() && mask[column])
-        state = Start
-      }
-      '"' =>
-        match state {
-          Start => state = Quoted
-          Quoted => state = Closed
-          Closed => {
-            if selected || column == 0 {
-              cell.write_char('"')
+      match ch {
+        '\r' | '\n' => {
+          if state == Quoted {
+            if selected {
+              cell.write_char('\n')
             }
-            state = Quoted
+          } else {
+            if column != 0 || state == Closed || nonblank {
+              if rows >= 100_001 {
+                raise InvalidInput(source, "CSV exceeds 100000 data rows")
+              }
+              if selected {
+                fields.push(cell.to_string())
+              }
+              emit({ line: row_line, width: column + 1, fields, })
+              if rows == 0 && !keep.is_empty() {
+                mask = fields.map(field => {
+                  keep.contains(field.trim().to_owned())
+                })
+              }
+              rows += 1
+              fields = []
+            }
+            cell.reset()
+            nonblank = false
+            column = 0
+            selected = mask.is_empty() || mask[0]
+            state = Start
+            row_line = line + 1
           }
-          Bare => raise InvalidInput(source, "Unexpected quote on line \{line}")
+          line += 1
+          after_cr = ch == '\r'
         }
-      _ => {
-        if state == Closed {
-          raise InvalidInput(
-            source,
-            "Expected comma or newline after quote on line \{line}",
-          )
+        ',' if state != Quoted => {
+          if selected {
+            fields.push(cell.to_string())
+          }
+          column += 1
+          if column >= 256 {
+            raise InvalidInput(source, "Line \{row_line} exceeds 256 columns")
+          }
+          cell.reset()
+          selected = mask.is_empty() || (column < mask.length() && mask[column])
+          state = Start
         }
-        if selected || column == 0 {
-          cell.write_char(ch)
-        }
-        if state == Start {
-          state = Bare
+        '"' =>
+          match state {
+            Start => state = Quoted
+            Quoted => state = Closed
+            Closed => {
+              if selected {
+                cell.write_char('"')
+              }
+              state = Quoted
+            }
+            Bare =>
+              raise InvalidInput(source, "Unexpected quote on line \{line}")
+          }
+        _ => {
+          if state == Closed {
+            raise InvalidInput(
+              source,
+              "Expected comma or newline after quote on line \{line}",
+            )
+          }
+          if selected {
+            cell.write_char(ch)
+          }
+          if !nonblank && column == 0 && ch != ' ' && ch != '\t' {
+            nonblank = true
+          }
+          if state == Start {
+            state = Bare
+          }
         }
       }
     }
+    if chunk is None {
+      break
+    }
+    units += input.length()
   }
-  if state == Quoted {
-    raise InvalidInput(source, "Unclosed quote from line \{row_line}")
-  }
-  let text = if selected || column == 0 { cell.to_string() } else { "" }
-  if selected {
-    fields.push(text)
-  }
-  csv_row(
-    rows,
-    fields,
-    column + 1,
-    column == 0 && state != Closed && text.trim().is_empty(),
-    row_line,
-    source,
-  )
-  rows
 }
 
 ///|
-priv struct CsvTable {
-  columns : Map[String, Int32]
-  width : Int32
-  rows : ArrayView[CsvRow]
-}
-
-///|
-fn read_csv_table(
-  input : String,
+// Validate even columns the consumer ignores. Resolve a typed projection
+// once, including for a valid header that is followed by no records.
+fn[Schema] read_csv_rows(
+  next : () -> String? raise ClockError,
   source : String,
   keep : Array[String],
-) -> CsvTable raise ClockError {
-  let rows = parse_csv(input, source, keep~)
-  guard !rows.is_empty() else {
+  header : (Map[String, Int32]) -> Schema raise ClockError,
+  consume : (Schema, Array[String], String) -> Unit raise ClockError,
+) -> Unit raise ClockError {
+  let mut layout : Schema? = None
+  let mut width = 0
+  scan_csv(next, source, keep, row => {
+    match layout {
+      None => {
+        let columns : Map[String, Int32] = Map([])
+        let names : Map[String, Bool] = Map([])
+        for field in row.fields {
+          let name = field.trim().to_owned()
+          guard !name.is_empty() && !names.contains(name) else {
+            raise InvalidInput(source, "Empty or duplicate CSV header: \{name}")
+          }
+          names.set(name, true)
+          if keep.contains(name) {
+            columns.set(name, columns.length())
+          }
+        }
+        width = row.width
+        layout = Some(header(columns))
+      }
+      Some(schema) => {
+        let here = "\{source} line \{row.line}"
+        guard row.width == width else {
+          raise InvalidInput(here, "Wrong number of CSV fields")
+        }
+        consume(schema, row.fields, here)
+      }
+    }
+  })
+  guard layout is Some(_) else {
     raise InvalidInput(source, "Missing CSV header")
   }
-  let columns : Map[String, Int32] = Map([])
-  let names : Map[String, Bool] = Map([])
-  for field in rows[0].fields {
-    let name = field.trim().to_owned()
-    guard !name.is_empty() && !names.contains(name) else {
-      raise InvalidInput(source, "Empty or duplicate CSV header: \{name}")
-    }
-    names.set(name, true)
-    if keep.contains(name) {
-      columns.set(name, columns.length())
-    }
-  }
-  { columns, width: rows[0].fields.length(), rows: rows[1:], }
-}
-
-///|
-fn check_csv_row(
-  row : CsvRow,
-  width : Int32,
-  source : String,
-) -> String raise ClockError {
-  let here = "\{source} line \{row.line}"
-  guard row.width == width else {
-    raise InvalidInput(here, "Wrong number of CSV fields")
-  }
-  here
 }
 
 ///|

@@ -7,6 +7,8 @@ import {
 }
 
 // Values
+pub fn align_session_chunks(SessionLog, SessionLog, mode? : CalibrationMode, options? : CalibrationOptions, policy? : AuditPolicy, evidence? : (SessionLog, SessionLog)) -> (SessionReport, Iter[String]?) raise ClockError
+
 pub fn align_sessions(SessionLog, SessionLog, mode? : CalibrationMode, options? : CalibrationOptions, policy? : AuditPolicy, evidence? : (SessionLog, SessionLog)) -> SessionAlignment raise ClockError
 
 pub fn audit_events(ClockModel, Array[Event], Array[Event], Array[Event], AuditPolicy, training? : (Array[Event], Array[Event]), session_id? : String, reported_training_breaks? : Int32, require_training? : Bool) -> AuditedEvents raise ClockError
@@ -47,13 +49,23 @@ pub fn read_device_log(String, source? : String) -> Array[Event] raise ClockErro
 
 pub fn read_edge_log(String, source? : String) -> EdgeTrace raise ClockError
 
+pub fn read_edge_log_chunks(() -> String? raise ClockError, source? : String) -> EdgeTrace raise ClockError
+
 pub fn read_log(String, source? : String) -> Array[Event] raise ClockError
+
+pub fn read_log_chunks(() -> String? raise ClockError, source? : String, require_pulse_id? : Bool) -> Array[Event] raise ClockError
 
 pub fn read_pulse_anchors(String, source? : String) -> Array[PulseAnchor] raise ClockError
 
+pub fn read_pulse_anchors_chunks(() -> String? raise ClockError, source? : String) -> Array[PulseAnchor] raise ClockError
+
 pub fn read_session_log(String, source? : String) -> SessionLog raise ClockError
 
+pub fn read_session_log_chunks(() -> String? raise ClockError, source? : String) -> SessionLog raise ClockError
+
 pub fn read_session_sources(@json.Json) -> Map[String, AuditSource] raise ClockError
+
+pub fn timeline_chunks(Array[Event], Array[Event], ClockModel) -> Iter[String] raise ClockError
 
 pub fn timeline_csv(Array[Event], Array[Event], ClockModel) -> String raise ClockError
 
@@ -229,8 +241,10 @@ pub struct ClockModel {
   end_rate : Double?
 }
 pub fn ClockModel::apply(Self, Double) -> Double
+pub fn ClockModel::apply_many(Self, ArrayView[Double]) -> Array[Double] raise ClockError
 pub fn ClockModel::from_json(@json.Json, @json.DecodeContext) -> Self raise @json.JsonDecodeError
 pub fn ClockModel::invert(Self, Double) -> Double raise ClockError
+pub fn ClockModel::invert_many(Self, ArrayView[Double]) -> Array[Double] raise ClockError
 pub fn ClockModel::to_json(Self) -> @json.Json
 pub impl @json.FromJson for ClockModel
 

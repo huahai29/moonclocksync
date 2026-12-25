@@ -16,10 +16,11 @@ let usage : String =
   #|  explain MODEL.json CHECK_REF.csv CHECK_DEV.csv --event N --max-error-ms NUMBER [--independent]
   #|  diff OLD.json NEW.json CHECK_REF.csv CHECK_DEV.csv --max-error-ms NUMBER [--independent]
   #|  audit, explain and diff accept --training REF.csv DEV.csv, --events DEVICE.csv and --session ID.
+  #|  inspect-staging DIRECTORY
   #|  --version
   #|Strict: --strict --max-error-ms NUMBER [--evidence REFERENCE.csv DEVICE.csv | --independent]
   #|  --min-shared N, --min-coverage FRACTION, --min-span-s SECONDS, --max-gap-s SECONDS, --anchor-error-ms NUMBER
-  #|Options: --config FILE, --max-rate-ppm NUMBER, --refine, --extrapolate-s NUMBER, --portable-output
+  #|Options: --config FILE, --max-rate-ppm NUMBER, --refine, --extrapolate-s NUMBER, --portable-output, --receipt
 
 ///|
 priv struct CommandOptions {
@@ -29,6 +30,8 @@ priv struct CommandOptions {
   edge : @clock.EdgeMatchingOptions
   max_error_ms : Double?
   portable_output : Bool
+  receipt : Bool
+  mut published : Bool
   strict : @clock.AuditPolicy?
   probe : @clock.AuditPolicy?
   evidence : (String, String)?
@@ -85,6 +88,7 @@ fn parse_options(
   let mut edge = @clock.EdgeMatchingOptions::default()
   let mut max_error_ms = None
   let mut portable_output = false
+  let mut receipt = false
   let inspect_saved = command == "audit" ||
     command == "explain" ||
     command == "diff"
@@ -125,6 +129,7 @@ fn parse_options(
     match arg {
       "--auto" if accepts_mode => mode = Auto
       "--piecewise" if accepts_mode => mode = Piecewise
+      "--receipt" if accepts_output => receipt = true
       "--portable-output" if accepts_output => portable_output = true
       "--refine" if accepts_edge => edge = { ..edge, refine: true, }
       "--max-error-ms" if accepts_audit => {
@@ -237,6 +242,8 @@ fn parse_options(
     edge,
     max_error_ms,
     portable_output,
+    receipt,
+    published: false,
     strict,
     probe: if probe {
       Some(gates)

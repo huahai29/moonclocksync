@@ -55,6 +55,7 @@ jobs:
           moon test --target native -p huahai29/moonclocksync
           moon run examples/library --target wasm-gc
           moon run examples/audit --target wasm-gc
+          moon run examples/stream --target native
           mkdir -p artifacts
           moon run --target wasm-gc tests/acceptance > artifacts/acceptance.json
           moon run --target wasm-gc tests/reference > artifacts/reference.json
@@ -62,12 +63,24 @@ jobs:
       - name: Coverage budget, docs, oracle, CLI, and consistency manifest
         shell: bash
         run: |
-          node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs
+          node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs tests/benchmark-check.test.mjs
           node scripts/coverage.mjs
           node tests/readme-check.mjs
           python tests/oracle.py
           python scripts/test_cli.py
           node tests/consistency.mjs
+      - name: Performance smoke tests
+        run: node scripts/benchmark.mjs --quick
+      - name: Fetch the published 0.10.1 baseline
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v4
+        with:
+          ref: da158337a8c1add92ce56b2a7b2fd4407676a931
+          path: _build/bench-0.10.1
+          persist-credentials: false
+      - name: Compare full benchmarks on the same runner
+        if: github.event_name == 'workflow_dispatch'
+        run: node scripts/benchmark.mjs --against _build/bench-0.10.1
       - name: Upload validation artifacts
         if: always()
         uses: actions/upload-artifact@v4

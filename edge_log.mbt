@@ -29,51 +29,67 @@ pub fn read_edge_log(
   input : String,
   source~ : String = "edge log",
 ) -> EdgeTrace raise ClockError {
-  let table = read_csv_table(input, source, [
-    "device_time_s", "kind", "event", "session_id",
-  ])
-  if table.columns.contains("session_id") {
-    raise InvalidInput(source, "Process unnumbered pulse sessions separately")
-  }
-  guard table.columns.get("device_time_s") is Some(time_col) else {
-    raise InvalidInput(source, "Edge CSV requires device_time_s")
-  }
-  let kind_col = table.columns.get("kind")
-  let label_col = table.columns.get("event")
+  read_edge_log_chunks(single_chunk(input), source~)
+}
+
+///|
+/// Read edge traces incrementally. Pulse ordering is checked across chunks.
+pub fn read_edge_log_chunks(
+  next : () -> String? raise ClockError,
+  source~ : String = "edge log",
+) -> EdgeTrace raise ClockError {
   let records : Array[EdgeRecord] = []
   let pulse_times : Array[Double] = []
-  for row in table.rows {
-    let here = check_csv_row(row, table.width, source)
-    let time_s = read_timestamp(row.fields[time_col], here)
-    let label = match label_col {
-      Some(i) => row.fields[i]
-      None => ""
-    }
-    let kind = match kind_col {
-      Some(i) => row.fields[i].trim().to_owned()
-      None => "pulse"
-    }
-    let pulse_number = match kind {
-      "pulse" => {
-        let length = pulse_times.length()
-        guard length == 0 || time_s > pulse_times[length - 1] else {
-          raise InvalidInput(
-            here, "Pulse timestamps must be strictly increasing in file order",
-          )
-        }
-        pulse_times.push(time_s)
-        length + 1
+  read_csv_rows(
+    next,
+    source,
+    ["device_time_s", "kind", "event", "session_id"],
+    cols => {
+      if cols.contains("session_id") {
+        raise InvalidInput(
+          source, "Process unnumbered pulse sessions separately",
+        )
       }
-      "event" => {
-        guard !label.trim().is_empty() else {
-          raise InvalidInput(here, "An ordinary event needs a label")
-        }
-        0
+      guard cols.get("device_time_s") is Some(time_col) else {
+        raise InvalidInput(source, "Edge CSV requires device_time_s")
       }
-      _ => raise InvalidInput(here, "kind must be pulse or event")
-    }
-    records.push({ pulse_number, time_s, label, })
-  }
+      let kind_col = cols.get("kind")
+      let label_col = cols.get("event")
+      (time_col, kind_col, label_col)
+    },
+    (schema, fields, here) => {
+      let (time_col, kind_col, label_col) = schema
+      let time_s = read_timestamp(fields[time_col], here)
+      let label = match label_col {
+        Some(i) => fields[i]
+        None => ""
+      }
+      let kind = match kind_col {
+        Some(i) => fields[i].trim().to_owned()
+        None => "pulse"
+      }
+      let pulse_number = match kind {
+        "pulse" => {
+          let length = pulse_times.length()
+          guard length == 0 || time_s > pulse_times[length - 1] else {
+            raise InvalidInput(
+              here, "Pulse timestamps must be strictly increasing in file order",
+            )
+          }
+          pulse_times.push(time_s)
+          length + 1
+        }
+        "event" => {
+          guard !label.trim().is_empty() else {
+            raise InvalidInput(here, "An ordinary event needs a label")
+          }
+          0
+        }
+        _ => raise InvalidInput(here, "kind must be pulse or event")
+      }
+      records.push({ pulse_number, time_s, label, })
+    },
+  )
   { records, pulse_times, }
 }
 
@@ -97,37 +113,48 @@ pub fn read_pulse_anchors(
   input : String,
   source~ : String = "anchors",
 ) -> Array[PulseAnchor] raise ClockError {
-  let table = read_csv_table(input, source, [
-    "reference_pulse", "device_pulse", "session_id",
-  ])
-  if table.columns.contains("session_id") {
-    raise InvalidInput(source, "Process anchor sessions separately")
-  }
-  guard (
-      table.columns.get("reference_pulse"),
-      table.columns.get("device_pulse"),
-    )
-    is (Some(reference_col), Some(device_col)) else {
-    raise InvalidInput(
-      source, "Anchor CSV requires reference_pulse and device_pulse",
-    )
-  }
+  read_pulse_anchors_chunks(single_chunk(input), source~)
+}
+
+///|
+/// Read one-based pulse anchor numbers from a decoded text source.
+pub fn read_pulse_anchors_chunks(
+  next : () -> String? raise ClockError,
+  source~ : String = "anchors",
+) -> Array[PulseAnchor] raise ClockError {
   let anchors : Array[PulseAnchor] = []
-  for row in table.rows {
-    let here = check_csv_row(row, table.width, source)
-    anchors.push({
-      reference_pulse: read_pulse_number(
-        row.fields[reference_col],
-        "reference_pulse",
-        here,
-      ),
-      device_pulse: read_pulse_number(
-        row.fields[device_col],
-        "device_pulse",
-        here,
-      ),
-    })
-  }
+  read_csv_rows(
+    next,
+    source,
+    ["reference_pulse", "device_pulse", "session_id"],
+    cols => {
+      if cols.contains("session_id") {
+        raise InvalidInput(source, "Process anchor sessions separately")
+      }
+      guard (cols.get("reference_pulse"), cols.get("device_pulse"))
+        is (Some(reference_col), Some(device_col)) else {
+        raise InvalidInput(
+          source, "Anchor CSV requires reference_pulse and device_pulse",
+        )
+      }
+      (reference_col, device_col)
+    },
+    (schema, fields, here) => {
+      let (reference_col, device_col) = schema
+      anchors.push({
+        reference_pulse: read_pulse_number(
+          fields[reference_col],
+          "reference_pulse",
+          here,
+        ),
+        device_pulse: read_pulse_number(
+          fields[device_col],
+          "device_pulse",
+          here,
+        ),
+      })
+    },
+  )
   anchors
 }
 

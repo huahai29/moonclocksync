@@ -1,6 +1,7 @@
 """Exercise the public CLI in an isolated directory using the installed SDK."""
 
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -181,7 +182,8 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.json_cli(*args, status=3)["status"], "exceeded")
         self.assertFalse(out.exists())
         self.emit("sessions-ed.csv", fields, check_d)
-        result = self.json_cli(*args)
+        result = self.json_cli(*args, "--receipt")
+        self.check_receipt(result, out, "hard_link")
         self.assertEqual(result["status"], "passed")
         self.assertEqual(len(result["sessions"]), 2)
         with out.open(encoding="utf8", newline="") as stream:
@@ -369,6 +371,202 @@ class CliTest(unittest.TestCase):
         self.run_cli("verify", REFERENCE, "--config", status=2)
         self.assertFalse((self.work / "unused.csv").exists())
 
+    def preload(self, source):
+        script = self.work / "inject.cjs"
+        script.write_text(source, encoding="utf-8")
+        return {**os.environ, "NODE_OPTIONS": f'--require "{script.as_posix()}"'}
+
+    def check_receipt(self, report, path, strategy):
+        payload = path.read_bytes()
+        receipt = report["receipt"]
+        self.assertEqual(receipt["bytes"], len(payload))
+        self.assertEqual(receipt["sha256"], hashlib.sha256(payload).hexdigest())
+        self.assertEqual(receipt["method"], strategy)
+        self.assertTrue(receipt["file_synced"])
+        self.assertTrue(receipt["staging_cleaned"])
+        self.assertIn(receipt["directory_sync"], ["synced", "unsupported"])
+        if os.name == "nt":
+            self.assertEqual(receipt["directory_sync"], "unsupported")
+
+    def test_delivery_receipt_and_utf8_chunks(self):
+        base = self.work / "timeline.csv"
+        fit = self.json_cli("align", "--receipt", REFERENCE, DEVICE, base)
+        self.check_receipt(fit, base, "hard_link")
+        saved = self.work / "model.json"
+        saved.write_text(json.dumps(fit), encoding="utf-8")
+        header = b"device_time_s,event\r\n1,\""
+        label = "x" * (65535 - len(header)) + "🔬温度\n\"sensor\""
+        events = self.work / "events.csv"
+        events.write_bytes(header + label.replace('"', '""').encode("utf-8") + b'"\r\n')
+        new = self.work / "new.csv"
+        report = self.json_cli("apply", saved, events, new, "--receipt")
+        self.check_receipt(report, new, "hard_link")
+        with new.open(encoding="utf-8", newline="") as handle:
+            self.assertEqual(next(csv.DictReader(handle))["event"], label)
+        invalid = self.work / "invalid.csv"
+        invalid.write_bytes(b"device_time_s,event\n1,\xf0\x9f")
+        refused = self.work / "refused.csv"
+        self.run_cli("apply", saved, invalid, refused, status=2)
+        self.assertFalse(refused.exists())
+        self.run_cli("verify", REFERENCE, DEVICE, "--receipt", status=2)
+        self.run_cli("apply", saved, events, refused, "--receipt", "--receipt", status=2)
+        blocked = self.json_cli("apply", saved, events, refused, "--receipt",
+                                "--strict", "--max-error-ms", "1", status=4)
+        self.assertNotIn("receipt", blocked)
+        self.assertFalse(refused.exists())
+
+    def test_delivery_partial_writes_fsync_and_exclusive_race(self):
+        expected = self.work / "normal.csv"
+        report = self.json_cli("align", REFERENCE, DEVICE, expected)
+        self.assertNotIn("receipt", report)
+        env = self.preload("""
+const fs = require('node:fs'), write = fs.writeSync;
+fs.writeSync = (fd, data, start, count, ...tail) =>
+  write(fd, data, start, fd > 2 && Buffer.isBuffer(data) ? Math.min(7, count) : count, ...tail);
+""")
+        short = self.work / "short.csv"
+        self.check_receipt(self.json_cli("align", REFERENCE, DEVICE, short, "--receipt", env=env),
+                           short, "hard_link")
+        self.assertEqual(short.read_bytes(), expected.read_bytes())
+        env = self.preload("require('node:fs').fsyncSync = () => {throw Error('forced fsync failure')};")
+        failed = self.work / "failed.csv"
+        err = self.run_cli("align", REFERENCE, DEVICE, failed, "--receipt", status=2, env=env)
+        self.assertIn("forced fsync failure", err.stderr)
+        self.assertFalse(failed.exists())
+        self.assertEqual(err.stdout, "")
+        env = self.preload("require('node:fs').fsyncSync = () => { throw Object.assign(Error(), {code:'EIO'}) }")
+        err = self.run_cli("align", REFERENCE, DEVICE, failed, status=2, env=env)
+        self.assertIn("EIO", err.stderr)
+        self.assertFalse(failed.exists())
+        env = self.preload("""
+const fs = require('node:fs'), sync = fs.fsyncSync;
+fs.fsyncSync = fd => {
+  if (fs.fstatSync(fd).isFile()) fs.writeSync(fd, Buffer.from('!'), 0, 1, 0);
+  sync(fd);
+};
+""")
+        err = self.run_cli("align", REFERENCE, DEVICE, failed, "--receipt", status=2, env=env)
+        self.assertIn("checksum mismatch", err.stderr)
+        self.assertFalse(failed.exists())
+        env = self.preload("""
+const fs = require('node:fs'), link = fs.linkSync;
+fs.linkSync = (src, dst) => {
+  fs.writeFileSync(dst, 'winner', {flag:'wx'});
+  link(src, dst);
+};
+""")
+        self.run_cli("align", REFERENCE, DEVICE, failed, "--portable-output", status=2, env=env)
+        self.assertEqual(failed.read_text(encoding="utf-8"), "winner")
+        self.assertEqual(self.json_cli("inspect-staging", self.work)["entries"], [])
+
+    def test_delivery_staging_inspection_never_follows_or_deletes(self):
+        existing = self.work / ".moonclocksync-active"
+        existing.mkdir()
+        protected = existing / "timeline.csv"
+        protected.write_bytes(b"not ours")
+        (self.work / ".moonclocksync-lookalike").write_bytes(b"not ours")
+        (self.work / "unrelated").mkdir()
+        result = self.json_cli("inspect-staging", self.work)
+        self.assertFalse(result["truncated"])
+        self.assertEqual(result["entries"], [
+            {"name": existing.name, "kind": "directory"},
+            {"name": ".moonclocksync-lookalike", "kind": "other"},
+        ])
+        self.assertEqual(protected.read_bytes(), b"not ours")
+        self.run_cli("inspect-staging", protected, status=2)
+        self.run_cli("inspect-staging", self.work, "--portable-output", status=2)
+        env = self.preload("""
+const fs = require('node:fs'), mk = fs.mkdtempSync, sync = fs.fsyncSync;
+let source;
+fs.mkdtempSync = (...args) => {
+  const dir = mk(...args);
+  source = require('node:path').join(dir, 'timeline.csv');
+  return dir;
+};
+fs.fsyncSync = fd => {
+  sync(fd);
+  fs.renameSync(source,source + '.original');
+  fs.writeFileSync(source,'foreign');
+};
+""")
+        out = self.work / "replaced.csv"
+        rejected = self.run_cli("align", REFERENCE, DEVICE, out, status=2, env=env)
+        self.assertIn("replaced", rejected.stderr)
+        self.assertFalse(out.exists())
+        report = self.json_cli("inspect-staging", self.work)
+        self.assertEqual(len(report["entries"]), 3)
+        replaced = next(row for row in report["entries"] if row not in result["entries"])
+        self.assertEqual((self.work / replaced["name"] / "timeline.csv").read_bytes(), b"foreign")
+
+    def test_delivery_symlinks_are_rejected(self):
+        root = self.work / "real"
+        root.mkdir()
+        dangling = self.work / "missing"
+        link = self.work / ".moonclocksync-link"
+        alias = self.work / "input-link"
+        output = self.work / "timeline.csv"
+        try:
+            link.symlink_to(root, target_is_directory=True)
+            alias.symlink_to(REFERENCE)
+            output.symlink_to(dangling)
+        except (OSError, NotImplementedError):
+            if os.name != "nt":
+                self.skipTest("symlink creation unavailable")
+            if not link.is_symlink():
+                subprocess.run(["node", "-e", "require('node:fs').symlinkSync(...process.argv.slice(1), 'junction')",
+                                str(root), str(link)], check=True)
+            self.run_cli("inspect-staging", link, status=2)
+            self.run_cli("align", REFERENCE, DEVICE, link / "output.csv", status=2)
+            self.assertEqual(list(root.iterdir()), [])
+            return
+        self.run_cli("inspect-staging", link, status=2)
+        self.assertEqual(self.json_cli("inspect-staging", self.work)["entries"],
+                         [{"name": link.name, "kind": "symlink"}])
+        self.run_cli("verify", alias, DEVICE, status=2)
+        self.run_cli("align", REFERENCE, DEVICE, link / "output.csv", status=2)
+        self.run_cli("align", REFERENCE, DEVICE, output, "--portable-output", status=2)
+        self.assertTrue(output.is_symlink())
+        self.assertFalse(dangling.exists())
+        self.assertEqual(list(root.iterdir()), [])
+
+    def test_delivery_stdout_waits_for_drain_and_reports_broken_pipe(self):
+        identifier = "🔬测" * 24000
+        ref = self.emit("ref.csv", ["pulse_id", "device_time_s"], [(identifier, 1)])
+        dev = self.emit("dev.csv", ["pulse_id", "device_time_s"], [(identifier, 2)])
+        model = self.work / "id.json"
+        model.write_text('{"device_origin_s":0,"reference_origin_s":0,"rate":1}', encoding="utf-8")
+        args = ["check-model", model, ref, dev, "--max-error-ms", "0"]
+        env = self.preload("""
+const real = process.stdout;
+const out = new (require('node:events').EventEmitter)();
+let waiting = false;
+out.write = text => {
+  if (waiting || text.length > 16384) throw Error('unbounded stdout write');
+  waiting = true;
+  real.write(text, () => { waiting = false; out.emit('drain'); });
+  return false;
+};
+Object.defineProperty(process, 'stdout', {value:out});
+""")
+        report = self.json_cli(*args, status=3, env=env)
+        self.assertEqual(report["worst_pulse"]["pulse_id"], identifier)
+        env = self.preload("""
+const out = process.stdout;
+out.write = () => {
+  setImmediate(() => out.emit('error',Object.assign(Error('pipe closed'), {code:'EPIPE'})));
+  return false;
+};
+""")
+        broken = self.run_cli(*args, status=2, env=env)
+        self.assertIn("EPIPE", broken.stderr)
+        self.assertNotIn("Unhandled", broken.stderr)
+        self.assertEqual(broken.stdout, "")
+        self.assertNotIn("already published", broken.stderr)
+        out = self.work / "delivered.csv"
+        err = self.run_cli("align", REFERENCE, DEVICE, out, "--receipt", status=2, env=env)
+        self.assertIn("CSV already published", err.stderr)
+        self.assertTrue(out.is_file())
+
     def test_alignment_protects_output_and_can_reuse_report(self):
         output = self.work / "timeline.csv"
         alignment = self.run_cli("align", REFERENCE, DEVICE, output)
@@ -407,7 +605,8 @@ class CliTest(unittest.TestCase):
         result = self.run_cli("align", REFERENCE, DEVICE, output, status=2, env=env)
         self.assertIn("--portable-output", result.stderr)
         self.assertFalse(output.exists())
-        self.json_cli("align", REFERENCE, "--portable-output", DEVICE, output, env=env)
+        copy = self.json_cli("align", REFERENCE, "--portable-output", DEVICE, output, "--receipt", env=env)
+        self.check_receipt(copy, output, "exclusive_copy")
         data = output.read_bytes()
         self.run_cli("align", REFERENCE, DEVICE, output, "--portable-output", status=2, env=env)
         self.assertEqual(output.read_bytes(), data)
