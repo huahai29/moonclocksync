@@ -8,6 +8,44 @@ MoonClockSync 可以在采集前规划同步标记，在采集后离线对齐两
 
 文档导航：[接口契约与阈值](docs/接口契约.md) · [CLI 安全交付](docs/CLI安全交付.md) · [0.10.0 验收](docs/0.10.0验收.md) · [验证记录](docs/验证记录.md) · [更新记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md)
 
+## 在 MoonBit 项目中使用
+
+在已有 MoonBit 项目的根目录添加依赖。核心库支持 `js`、`wasm-gc`、`wasm` 和 `native`，只依赖 MoonBit 标准库。
+
+```sh
+moon add huahai29/moonclocksync
+```
+
+在调用方的 `moon.pkg` 中将库导入为 `@clock`。以下是一个可执行包的完整配置。已有 `import` 块时，只需添加对应的导入行。
+
+```moonbit
+import {
+  "huahai29/moonclocksync" @clock,
+}
+
+pkgtype(kind: "executable")
+```
+
+将以下代码保存为同一目录下的 `main.mbt`，在该目录运行 `moon run . --target wasm-gc`。两台设备记录了相同的三个脉冲，参考时钟始终快 12 秒。程序将设备的第 5 秒换算为参考时钟的第 17 秒。
+
+```moonbit
+fn main {
+  try {
+    let reference = @clock.read_log("pulse_id,device_time_s\nA,12\nB,22\nC,32")
+    let device = @clock.read_log("pulse_id,device_time_s\nA,0\nB,10\nC,20")
+    let fit = @clock.calibrate(reference, device)
+    println(fit.model.apply(5.0))
+  } catch {
+    @clock.InvalidInput(source, message) => println("\{source}: \{message}")
+    @clock.CalibrationError(message) => println(message)
+  }
+}
+```
+
+`calibrate` 用共有脉冲估计时差和速率。`model.apply` 映射到参考时间，`model.invert` 反查设备时间。若要判断换算结果能否达到指定精度，请用独立脉冲进行[严格验收](#严格验收)。
+
+`moon add` 将核心库加入项目。下文的 CLI、数据回放和测试命令在 [GitHub 源码仓库](https://github.com/huahai29/moonclocksync) 根目录中运行，CLI 还需要 Node.js 22.3 或更高版本。
+
 ## 采集前要打多少个同步标记
 
 假设录制 2 小时、相对速率偏差不超过 50 ppm、独立标记误差不超过 0.05 ms，目标是 1 ms。先按首尾标记可靠、采用最近标记偏移估计时间的条件规划。
