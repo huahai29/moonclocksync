@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,7 +60,9 @@ function runExpecting(status, ...args) {
 }
 
 function checkQuickStartCommands() {
-  const work = mkdtempSync(join(tmpdir(), 'moonclocksync-readme-'));
+  // Windows TEMP may contain an 8.3 alias such as RUNNER~1. Give the CLI
+  // the actual directory path, keeping its output-path checks enabled.
+  const work = mkdtempSync(join(realpathSync.native(tmpdir()), 'moonclocksync-readme-'));
   try {
     const design = ['plan', '7200', '--max-rate-ppm', '50', '--max-error-ms', '1', '--anchor-error-ms', '0.05'];
     const plan = JSON.parse(runCli(...design));

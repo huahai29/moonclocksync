@@ -9,7 +9,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -124,7 +124,9 @@ function writeCurvedFixtures(work) {
 
 function collect() {
   mkdirSync(artifacts, { recursive: true });
-  const work = mkdtempSync(join(tmpdir(), 'moonclocksync-consistency-'));
+  // Windows TEMP may contain an 8.3 alias such as RUNNER~1. Give the CLI
+  // the actual directory path, keeping its output-path checks enabled.
+  const work = mkdtempSync(join(realpathSync.native(tmpdir()), 'moonclocksync-consistency-'));
   try {
     const entries = [];
     const { refPath: curvedRef, devPath: curvedDev } = writeCurvedFixtures(work);

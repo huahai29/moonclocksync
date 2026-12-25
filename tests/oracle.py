@@ -723,7 +723,7 @@ def verify_offset_precision(work: Path) -> None:
 
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="moonclocksync-oracle-") as temp_dir:
-        work = Path(temp_dir)
+        work = Path(temp_dir).resolve()  # Expand Windows 8.3 aliases before invoking the CLI.
         verify_offset_precision(work)
         verify_numeric_boundaries(work)
         verify_edge_boundaries(work)

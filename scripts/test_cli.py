@@ -20,7 +20,7 @@ class CliTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="moonclocksync-cli-")
         self.addCleanup(temp.cleanup)
-        self.work = Path(temp.name)
+        self.work = Path(temp.name).resolve()  # Expand the temp root only, never the paths under test.
 
     def run_cli(self, *args, status=0, env=None):
         result = subprocess.run(
