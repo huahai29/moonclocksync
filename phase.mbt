@@ -19,7 +19,7 @@ fn adjacent_phases(
   device : MatchSide,
   tolerance_s : Double,
   bound : Double?,
-) -> Array[PhaseAlternative] {
+) -> Array[PhaseAlternative] raise ClockError {
   let pairs : Array[PulseAnchor] = []
   let mut r = 0
   for d, id in device.ids.iter2() {
@@ -51,26 +51,45 @@ fn adjacent_phases(
     let last = moved[moved.length() - 1]
     let r0 = reference.times[first.reference_pulse - 1]
     let d0 = device.times[first.device_pulse - 1]
-    let dr = reference.times[last.reference_pulse - 1] - r0
-    let dd = device.times[last.device_pulse - 1] - d0
+    let r1 = reference.times[last.reference_pulse - 1]
+    let d1 = device.times[last.device_pulse - 1]
+    let dr = r1 - r0
+    let dd = d1 - d0
     if !dr.is_finite() || !dd.is_finite() {
       continue
     }
-    if bound is Some(rate) &&
-      (dr - dd).abs() > inclusive_limit(dd * rate, dr.max(dd)) {
-      continue
+    if bound is Some(rate) {
+      let width = dd * rate
+      let slack = inclusive_limit(width, dr.max(dd)) - width
+      if before_cone_boundary((r0, d0), (r1, d1), slack, rate, false) ||
+        !before_cone_boundary((r0, d0), (r1, d1), slack, rate, true) {
+        continue
+      }
     }
     let mut worst = 0.0
+    let limit = inclusive_limit(tolerance_s, dr)
+    let mut admissible = true
     for p in moved {
       let observed = reference.times[p.reference_pulse - 1] - r0
       let elapsed = device.times[p.device_pulse - 1] - d0
       let predicted = if dr == dd { elapsed } else { elapsed / dd * dr }
-      worst = worst.max((observed - predicted).abs())
-      if worst > inclusive_limit(tolerance_s, dr) {
+      guard chord_residual(
+          (r0, d0),
+          (r1, d1),
+          (
+            reference.times[p.reference_pulse - 1],
+            device.times[p.device_pulse - 1],
+          ),
+          (observed - predicted).abs(),
+          limit,
+        )
+        is Some(residual) else {
+        admissible = false
         break
       }
+      worst = worst.max(residual)
     }
-    if worst <= inclusive_limit(tolerance_s, dr) && (worst * 1000.0).is_finite() {
+    if admissible && (worst * 1000.0).is_finite() {
       alternatives.push(PhaseAlternative::{
         reference_shift: shift,
         pairs: moved.length(),

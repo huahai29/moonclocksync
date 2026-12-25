@@ -7,7 +7,9 @@ fn update_gate(
   let n = parse_number(value, key)
   match key {
     "--min-shared" => {
-      guard n >= 2.0 && n <= 100000.0 && n.floor() == n else {
+      guard n >= 2.0 &&
+        n <= 100000.0 &&
+        value.iter().all(c => c >= '0' && c <= '9') else {
         raise @clock.InvalidInput(
           key, "Expected an integer between 2 and 100000",
         )

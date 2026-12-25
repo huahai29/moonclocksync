@@ -202,5 +202,22 @@ fn read_timestamp(value : String, source : String) -> Double raise ClockError {
   guard time_s.is_finite() else {
     raise InvalidInput(source, "device_time_s must be finite")
   }
+  if time_s == 0.0 && nonzero_mantissa(value.trim()) {
+    raise InvalidInput(source, "Nonzero device_time_s underflowed to zero")
+  }
   time_s
+}
+
+///|
+// Exponent digits in a true zero, such as -0.00e-12, are insignificant.
+fn nonzero_mantissa(value : StringView) -> Bool {
+  for c in value {
+    if c == 'e' || c == 'E' {
+      break
+    }
+    if c >= '1' && c <= '9' {
+      return true
+    }
+  }
+  false
 }

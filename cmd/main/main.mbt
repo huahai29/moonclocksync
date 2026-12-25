@@ -103,7 +103,7 @@ fn read_json(
   limit_mib~ : Int32 = 8,
 ) -> Json raise @clock.ClockError {
   let text = read_text(path, limit_mib~)
-  @json.parse(text[:], reject_duplicate_keys=true) catch {
+  @json.parse(text[:], reject_duplicate_keys=true, preserve_number_repr=true) catch {
     error => raise @clock.InvalidInput(path, "Invalid JSON: \{error}")
   }
 }

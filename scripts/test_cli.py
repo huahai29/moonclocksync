@@ -449,6 +449,39 @@ class CliTest(unittest.TestCase):
         self.assertEqual(report["worst_pulse"]["pulse_id"], long_id)
         self.assertEqual(report["worst_pulse"]["signed_error_ms"], 1000)
 
+    def test_reject_lossy_input_before_export(self):
+        model = self.work / "model.json"
+        out = self.work / "blocked.csv"
+        identity = '{"device_origin_s":0,"reference_origin_s":0,"rate":1}'
+        for invalid in [
+            identity.replace('"reference_origin_s":0', '"reference_origin_s":1e-900'),
+            '{"model":' + identity + ',"calibration":{"model":' + identity + '}}',
+            '{"model":' + identity + ',"calibration":null}',
+        ]:
+            model.write_text(invalid, encoding="utf-8")
+            self.run_cli("apply", model, DEVICE, out, status=2)
+        model.write_text(identity, encoding="utf-8")
+        data = self.emit("tiny.csv", ["device_time_s", "event"], [("-1e-900", "sample")])
+        self.run_cli("apply", model, data, out, status=2)
+        args = ["audit", model, REFERENCE, REFERENCE, "--independent", "--max-error-ms", 0]
+        self.run_cli(*args, "--min-shared", "3.000000000000000001", status=2)
+        config = self.work / "config.json"
+        config.write_text('{"window_count":3.000000000000000001}', encoding="utf-8")
+        self.run_cli("align", REFERENCE, DEVICE, out, "--config", config, status=2)
+        self.assertFalse(out.exists())
+
+    def test_saved_training_warnings_survive_repeated_checks(self):
+        path = self.work / "history.json"
+        rows = self.emit("evidence.csv", ["pulse_id", "device_time_s"], [(i, i) for i in range(3)])
+        model = {"device_origin_s": 0, "reference_origin_s": 0, "rate": 1}
+        saved = {"model": model, "audit": {"reported_training_breaks": 2}}
+        for _ in range(3):
+            path.write_text(json.dumps(saved), encoding="utf-8")
+            report = self.json_cli("audit", path, rows, rows, "--independent", "--max-error-ms", 0, status=4)
+            self.assertEqual(report["reported_training_breaks"], 2)
+            self.assertIn("reported_training_discontinuity", report["reasons"])
+            saved = {"calibration": {"model": model, "audit": report}}
+
     def test_malformed_csv_config_and_model(self):
         invalid = self.work / "invalid.csv"
         invalid.write_bytes(b"pulse_id,device_time_s\nx,\xff\n")

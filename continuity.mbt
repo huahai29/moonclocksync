@@ -61,11 +61,13 @@ fn inspect_continuity(
         continue
       }
     } else if noise_ms is Some(noise) {
-      let expected = model.apply(b.device_s) - model.apply(a.device_s)
-      let allowed = 2.0 * (noise / 1000.0)
-      if !expected.is_finite() ||
-        !allowed.is_finite() ||
-        (dr - expected).abs() > inclusive_limit(allowed, dr.max(dd)) {
+      let ya = model.apply(a.device_s)
+      let yb = model.apply(b.device_s)
+      // A small discontinuity can disappear when two long intervals are
+      // independently rounded. Compare their difference before rounding.
+      if !ya.is_finite() ||
+        !yb.is_finite() ||
+        residual_jump(a.reference_s, b.reference_s, ya, yb, noise) {
         "interval_jump"
       } else {
         continue
@@ -87,4 +89,25 @@ fn inspect_continuity(
     }
   }
   { breaks, first_break, }
+}
+
+///|
+fn residual_jump(
+  r0 : Double,
+  r1 : Double,
+  y0 : Double,
+  y1 : Double,
+  noise_ms : Double,
+) -> Bool {
+  if r0 == y0 && r1 == y1 {
+    return false
+  }
+  let bits = clock_precision(r0)
+    .max(clock_precision(r1))
+    .max(clock_precision(y0))
+    .max(clock_precision(y1))
+    .max(clock_precision(noise_ms))
+  let left = ticks(r0, bits) - ticks(y0, bits)
+  let right = ticks(r1, bits) - ticks(y1, bits)
+  (right - left).abs() * 500N > ticks(noise_ms, bits)
 }

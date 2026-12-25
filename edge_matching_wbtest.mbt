@@ -295,3 +295,150 @@ test "refinement cannot displace an accepted neighbouring pair" {
   assert_eq(refined.device[2].pulse_id, "edge-4")
   assert_eq(Json(refined.report), Json(first.report))
 }
+
+///|
+test "an apparently exact edge after subtracting a long origin can actually miss" {
+  let anchors = [
+    { reference_pulse: 1, device_pulse: 1, },
+    { reference_pulse: 3, device_pulse: 3, },
+  ]
+  for
+    (origin, r, d, end, tolerance) in [
+      (-86400.0, 0.0000010000001, 0.0, 1.0, 0.001),
+      (-1.0e18, 10.0, 11.0, 1024.0, 1.0),
+    ] {
+    let device = EdgeTrace::from_pulse_times([origin, d, end])
+    for ppm in [None, Some(50.0)] {
+      let options = { ..EdgeMatchingOptions::default(), max_rate_ppm: ppm, }
+      let mismatch = EdgeTrace::from_pulse_times([origin, r, end])
+      let result = match_edges_configured(
+        mismatch, device, anchors, tolerance, options,
+      )
+      assert_eq(result.report.inferred_pairs, 0)
+      assert_eq(result.report.reference.no_candidate, 1)
+      assert_eq(result.report.device.no_candidate, 1)
+      let same = match_edges_configured(
+        device, device, anchors, tolerance, options,
+      )
+      assert_eq(same.report.inferred_pairs, 1)
+    }
+  }
+}
+
+///|
+test "pairwise acceptable anchors can be jointly infeasible" {
+  let anchors = [
+    { reference_pulse: 1, device_pulse: 1, },
+    { reference_pulse: 2, device_pulse: 2, },
+    { reference_pulse: 3, device_pulse: 3, },
+  ]
+  let device = EdgeTrace::from_pulse_times([0, 1, 2])
+  let reference = EdgeTrace::from_pulse_times([0, 1.0015, 2.003])
+  let opts = { ..EdgeMatchingOptions::default(), max_rate_ppm: Some(50.0), }
+  let probe = probe_edges(
+    reference,
+    device,
+    50,
+    anchor_error_ms=1.0,
+    required=anchors,
+  )
+  assert_eq(probe.status, "impossible")
+  assert_true(
+    fails_clock_error(() => {
+      ignore(match_edges_configured(reference, device, anchors, 1, opts))
+    }),
+  )
+  // The net drift can use two endpoint error budgets exactly once.
+  let exact = EdgeTrace::from_pulse_times([0, 1.00105, 2.0021])
+  let ok = match_edges_configured(exact, device, anchors, 1.0, opts)
+  assert_eq(ok.report.trusted_pairs, 3)
+}
+
+///|
+test "an alternative phase cannot use a rounded-away mismatch" {
+  let r = MatchSide::new([-1.1e18, -1.0e18, 10, 1024])
+  let d = MatchSide::new([-1.0e18, 11, 1024])
+  for i in 0..<3 {
+    set_pair(r, d, i, i)
+  }
+  assert_true(adjacent_phases(r, d, 0.001, None).is_empty())
+}
+
+///|
+test "a rounded projection must not discard a sub-microsecond competitor" {
+  let device = EdgeTrace::from_pulse_times([0, 7000.4, 10000])
+  let start = PulseAnchor::{ reference_pulse: 1, device_pulse: 1, }
+  let sole = EdgeTrace::from_pulse_times([0, 7000.7500199, 10000.5])
+  let both = EdgeTrace::from_pulse_times([0, 7000.7500199, 7000.75002, 10000.5])
+  let result = match_edges(
+    both,
+    device,
+    [start, { reference_pulse: 4, device_pulse: 3, }],
+    0.0001,
+  )
+  assert_eq(result.report.inferred_pairs, 0)
+  assert_eq(result.report.device.ambiguous, 1)
+  let matched = match_edges(
+    sole,
+    device,
+    [start, { reference_pulse: 3, device_pulse: 3, }],
+    0.0001,
+  )
+  assert_eq(matched.report.inferred_pairs, 1)
+}
+
+///|
+test "a distant cone endpoint must keep a close competing edge in the window" {
+  let device = EdgeTrace::from_pulse_times([0, 0.1, 10000])
+  let start = PulseAnchor::{ reference_pulse: 1, device_pulse: 1, }
+  let opts = { ..EdgeMatchingOptions::default(), max_rate_ppm: Some(50.0), }
+  for
+    (competitor, center, end) in [
+      (0.1000049000001, 0.100005, 10000.5),
+      (0.0999950999999, 0.099995, 9999.5),
+    ] {
+    let times = [0.0, competitor, center, end]
+    times.sort()
+    let both = EdgeTrace::from_pulse_times(times)
+    let result = match_edges_configured(
+      both,
+      device,
+      [start, { reference_pulse: 4, device_pulse: 3, }],
+      0.0001,
+      opts,
+    )
+    assert_eq(result.report.inferred_pairs, 0)
+    assert_eq(result.report.device.ambiguous, 1)
+    let sole = EdgeTrace::from_pulse_times([0, competitor, end])
+    let matched = match_edges_configured(
+      sole,
+      device,
+      [start, { reference_pulse: 3, device_pulse: 3, }],
+      0.0001,
+      opts,
+    )
+    assert_eq(matched.report.inferred_pairs, 1)
+  }
+}
+
+///|
+test "two anchors and adjacent phases retain a one-second span mismatch at a large origin" {
+  let r = EdgeTrace::from_pulse_times([-1.0e18, 1])
+  let d = EdgeTrace::from_pulse_times([-1.0e18, 0])
+  let a = [
+    { reference_pulse: 1, device_pulse: 1, },
+    { reference_pulse: 2, device_pulse: 2, },
+  ]
+  let opts = { ..EdgeMatchingOptions::default(), max_rate_ppm: Some(1.0e-15), }
+  assert_true(
+    fails_clock_error(() => ignore(match_edges_configured(r, d, a, 1.0, opts))),
+  )
+  let free = match_edges(r, d, a, 1.0)
+  assert_eq(free.report.intervals[0].rate_ppm, Some(1.0e-12))
+  let rs = MatchSide::new([-1.1e18, -1.0e18, -5.0e17, 1])
+  let dev = MatchSide::new([-1.0e18, -5.0e17, 0])
+  for i in 0..<3 {
+    set_pair(rs, dev, i, i)
+  }
+  assert_true(adjacent_phases(rs, dev, 2.0, Some(1.0e-21)).is_empty())
+}

@@ -76,13 +76,20 @@ fn ClockUnits::spread(
 }
 
 ///|
-// Directed rounding of a nonnegative rational. Determine the exponent by
-// integer comparison, then divide at the actual ULP (including subnormals).
-fn clock_ratio(
+priv enum ClockRounding {
+  Down
+  Up
+  Nearest
+}
+
+///|
+// The magnitude of a nonnegative rational, in binary64. Divide at the
+// actual ULP, including subnormals. Nearest resolves ties to even.
+fn rounded_clock_ratio(
   num : @bigint.BigInt,
   den : @bigint.BigInt,
-  upper~ : Bool = false,
-) -> Double raise ClockError {
+  mode : ClockRounding,
+) -> Double {
   if num == 0N {
     return 0.0
   }
@@ -92,8 +99,36 @@ fn clock_ratio(
   let a = num << (-shift).max(0)
   let b = den << shift.max(0)
   let q = a / b
-  let n = if upper && q * b < a { q + 1N } else { q }
-  let value = @math.scalbn(n.to_double(), shift)
+  let increment = match mode {
+    Down => false
+    Up => q * b < a
+    Nearest => {
+      let twice = (a - q * b) << 1
+      twice > b || (twice == b && (q & 1N) != 0N)
+    }
+  }
+  @math.scalbn((if increment { q + 1N } else { q }).to_double(), shift)
+}
+
+///|
+fn nearest_ratio(num : @bigint.BigInt, den : @bigint.BigInt) -> Double {
+  let rounded = rounded_clock_ratio(num.abs(), den, Nearest)
+  if num < 0N {
+    -rounded
+  } else {
+    rounded
+  }
+}
+
+///|
+// Directed rounding of a nonnegative rational. Determine the exponent by
+// integer comparison, then divide at the actual ULP (including subnormals).
+fn clock_ratio(
+  num : @bigint.BigInt,
+  den : @bigint.BigInt,
+  upper~ : Bool = false,
+) -> Double raise ClockError {
+  let value = rounded_clock_ratio(num, den, if upper { Up } else { Down })
   guard value.is_finite() else {
     raise CalibrationError(
       "Clock bound cannot be represented as a finite number",

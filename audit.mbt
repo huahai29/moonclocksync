@@ -277,7 +277,7 @@ pub fn audit_events(
   let check = if matched.pairs.is_empty() {
     None
   } else {
-    Some(score_model(model, matched, Some(policy.max_error_ms)))
+    Some(score_model(model, matched, Some(policy.max_error_ms), strict=true))
   }
   let reasons = []
   let exceeded = check is Some({ passed: Some(false), .. })

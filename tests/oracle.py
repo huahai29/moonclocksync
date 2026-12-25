@@ -587,9 +587,124 @@ def verify_plan() -> None:
         tight(grid["worst_error_ms"], error, True)
 
 
+def verify_numeric_boundaries(work: Path) -> None:
+    """Compute from the actual binary64 inputs, without a decimal tolerance."""
+    model = work / "numeric-model.json"
+    header = ["pulse_id", "device_time_s"]
+    identity = {"device_origin_s": 0, "reference_origin_s": 0, "rate": 1}
+    model.write_text(json.dumps(identity), encoding="utf-8")
+
+    # Compare against a closed limit before the conversion to ms can round.
+    for t in [math.nextafter(0.001, 0), 0.001, 1024.0010000000007, 1024.125]:
+        base = math.floor(t)
+        limit = 125 if t == 1024.125 else 1
+        ref = write_csv(work / "num-r.csv", header, list(enumerate([base, base + 1, base + 2])))
+        dev = write_csv(work / "num-d.csv", header, list(enumerate([t, base + 1, base + 2])))
+        error = abs(Fraction(t) - base) * 1000
+        exceeded = error > limit
+        result = json.loads(run_cli("audit", model, ref, dev, "--independent", "--max-error-ms", limit,
+                                    status=3 if exceeded else 0))
+        assert result["check"]["exceeded_pulses"] == int(exceeded)
+        displayed = result["check"]["errors"]["max_ms"]
+        assert Fraction(math.nextafter(displayed, 0)) < error <= Fraction(displayed)
+
+    # A one-ULP translation must survive fitting and export even when the
+    # independently rounded means of the two clocks differ by two ULPs.
+    for sign in [-1, 1]:
+        origin = sign * 1_700_000_000.0
+        step = math.ulp(origin)
+        xs = [origin + i * (1 + step) for i in range(4)]
+        ys = [x + step for x in xs]
+        ref = write_csv(work / "num-r.csv", header, list(enumerate(ys)))
+        dev = write_csv(work / "num-d.csv", header, list(enumerate(xs)))
+        x0, y0, rate = exact_ols([(str(i), Fraction(x), Fraction(y))
+                                  for i, (x, y) in enumerate(zip(xs, ys, strict=True))])
+        report = json.loads(run_cli("align", ref, dev, work / f"fit-{sign}.csv"))
+        fitted = report["model"]
+        assert fitted["rate"] == rate
+        assert Fraction(fitted["reference_origin_s"]) - Fraction(fitted["device_origin_s"]) == y0 - x0
+        model.write_text(json.dumps(report), encoding="utf-8")
+        res = json.loads(run_cli("check-model", model, ref, dev, "--max-error-ms", 0))
+        assert res["errors"]["max_ms"] == 0
+
+    # Force cancellation in affine and piecewise maps at both small and
+    # negative arguments. The expected mapping is exactly y = rate * x.
+    xs = [-1, -1e-8, 0, 1e-8, 1]
+    events = write_csv(work / "num-events.csv", ["device_time_s", "event"], [(x, "sample") for x in xs])
+    for i, (origin, rate, knots) in enumerate([(1e18, 1, []), (1.7e9, 0.5, []), (0, 0.5, [-1e18, 1e18])]):
+        mapping = {"device_origin_s": origin, "reference_origin_s": rate * origin, "rate": rate,
+                   "correction_knots": [{"device_time_s": x, "correction_s": 0} for x in knots]}
+        model.write_text(json.dumps(mapping), encoding="utf-8")
+        out = work / f"mapped-{i}.csv"
+        run_cli("apply", model, events, out)
+        with out.open(encoding="utf-8", newline="") as rows:
+            actual = [float(row["aligned_time_s"]) for row in csv.DictReader(rows)]
+        assert actual == [float(Fraction(x) * rate) for x in xs]
+
+
+def verify_edge_boundaries(work: Path) -> None:
+    header = ["device_time_s"]
+    for rs, ds, ms in [
+        ([-86400, 0.0000010000001, 1], [-86400, 0, 1], 0.001),
+        ([-1e18, 10, 1024], [-1e18, 11, 1024], 1),
+        ([0, 7000.7500199, 7000.75002, 10000.5], [0, 7000.4, 10000], 0.0001),
+    ]:
+        ref = write_csv(work / "boundary-r.csv", header, [(r,) for r in rs])
+        dev = write_csv(work / "boundary-d.csv", header, [(d,) for d in ds])
+        anchors = write_csv(work / "boundary-a.csv", ["reference_pulse", "device_pulse"],
+                            [(1, 1), (len(rs), len(ds))])
+        d0, d1, d2 = map(Fraction, ds)
+        projected = Fraction(rs[0]) + (d1 - d0) * (Fraction(rs[-1]) - Fraction(rs[0])) / (d2 - d0)
+        count = sum(abs(Fraction(r) - projected) * 1000 <= Fraction(ms) for r in rs[1:-1])
+        report = json.loads(run_cli("match-edges", ref, dev, anchors, ms))
+        assert report["inferred_pairs"] == int(count == 1)
+        assert report["device"]["ambiguous"] == int(count > 1)
+        assert report["device"]["no_candidate"] == int(count == 0)
+
+
+    # Adjacent intervals can each spend the same middle marker's jitter
+    # budget in opposite directions, making the joint constraint impossible.
+    anchors = write_csv(work / "joint-a.csv", ["reference_pulse", "device_pulse"], [(1, 1), (2, 2), (3, 3)])
+    dev = write_csv(work / "joint-d.csv", header, [(0,), (1,), (2,)])
+    for step in [1.0015, 1.00105]:
+        ref = write_csv(work / "joint-r.csv", header, [(0,), (step,), (step * 2,)])
+        excess = (Fraction(step) - 1) * 2 - Fraction(50 * 2, 1_000_000)
+        status = 2 if excess > Fraction(2, 1000) else 0
+        run_cli("match-edges", ref, dev, anchors, 1, "--max-rate-ppm", 50, status=status)
+
+    anchors = write_csv(work / "far-a.csv", ["reference_pulse", "device_pulse"], [(1, 1), (2, 2)])
+    ref = write_csv(work / "far-r.csv", header, [(-1e18,), (1,)])
+    dev = write_csv(work / "far-d.csv", header, [(-1e18,), (0,)])
+    report = json.loads(run_cli("match-edges", ref, dev, anchors, 1))
+    assert report["intervals"][0]["rate_ppm"] == float(Fraction(1_000_000, 10**18))
+    run_cli("match-edges", ref, dev, anchors, 1, "--max-rate-ppm", 1e-15, status=2)
+
+
+def verify_screening_boundaries(work: Path) -> None:
+    # Construct known inliers independently, including two observations on
+    # the far side of a long gap and a short burst that biases local trends.
+    header = ["pulse_id", "device_time_s"]
+    for k, (gap, jump) in enumerate([(0, 0.02), (300, 0), (300, -0.02)]):
+        xs = [i - gap if i < 2 else i for i in range(10)]
+        ys = [18 + x * 1.00004 + (x * x * 0.00000025 if gap else 0)
+              + (jump if i < 2 else 0) for i, x in enumerate(xs)]
+        ref = write_csv(work / "curve-r.csv", header, list(enumerate(ys)))
+        dev = write_csv(work / "curve-d.csv", header, list(enumerate(xs)))
+        result = json.loads(run_cli("align", ref, dev, work / f"curve-out-{k}.csv"))
+        assert result["rejected_ids"] == (["0", "1"] if jump else [])
+        keep = range(2 if jump else 0, len(xs))
+        _, _, rate = exact_ols([(str(i), Fraction(xs[i]), Fraction(ys[i])) for i in keep])
+        assert_close(result["model"]["rate"], float(rate), 1e-14, "screened rate")
+        if jump:
+            assert result["continuity"]["breaks"] > 0
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="moonclocksync-oracle-") as temp_dir:
         work = Path(temp_dir)
+        verify_numeric_boundaries(work)
+        verify_edge_boundaries(work)
+        verify_screening_boundaries(work)
         verify_examples_and_epoch(work)
         verify_outlier_screening(work)
         verify_piecewise_and_holdouts(work)
@@ -602,7 +717,7 @@ def main() -> None:
         verify_saved_comparison(work)
         verify_phase_and_search(work)
         verify_sessions_and_continuity(work)
-    print("Oracle checks passed: examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, marker grids, cyclic drift, saved-model differences, phase search, sessions and continuity.")
+    print("Oracle checks passed: binary64 limits, cancellation, edge boundaries, examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, marker grids, cyclic drift, saved-model differences, phase search, sessions and continuity.")
 
 
 if __name__ == "__main__":

@@ -27,25 +27,6 @@ pub struct ClockModel {
 }
 
 ///|
-pub fn ClockModel::apply(self : ClockModel, time_s : Double) -> Double {
-  let knots = self.correction_knots
-  if knots.is_empty() {
-    return self.reference_origin_s + (time_s - self.device_origin_s) * self.rate
-  }
-  let first = knots[0]
-  let last = knots[knots.length() - 1]
-  if time_s <= first.device_time_s {
-    return knot_image(self, first) +
-      (time_s - first.device_time_s) * self.start_rate.unwrap_or(self.rate)
-  }
-  if time_s >= last.device_time_s {
-    return knot_image(self, last) +
-      (time_s - last.device_time_s) * self.end_rate.unwrap_or(self.rate)
-  }
-  interpolate_time(self, time_s)
-}
-
-///|
 #derive(ToJson)
 pub struct Calibration {
   model : ClockModel
@@ -134,7 +115,15 @@ fn median_in_place(values : Array[Double]) -> Double {
   values.sort()
   let middle = values.length() / 2
   if values.length() % 2 == 0 {
-    values[middle - 1] * 0.5 + values[middle] * 0.5
+    let a = values[middle - 1]
+    let b = values[middle]
+    // Halving first would round the smallest subnormal ticks to zero.
+    let total = a + b
+    if total.is_finite() {
+      total * 0.5
+    } else {
+      a * 0.5 + b * 0.5
+    }
   } else {
     values[middle]
   }
@@ -164,9 +153,12 @@ fn linear_fit(pairs : Array[Pair]) -> ClockModel raise ClockError {
   }
   let rate = xy / xx
   let device_origin_s = first.device_s + x_mean
-  let reference_origin_s = first.reference_s +
-    y_mean +
+  // Account for rounding of the device centroid before restoring the
+  // reference epoch. Rounding both epoch means first can erase an exact
+  // one-tick offset when the two centroids are half-way between ticks.
+  let corrected_mean = y_mean +
     (device_origin_s - first.device_s - x_mean) * rate
+  let reference_origin_s = first.reference_s + corrected_mean
   guard xx > 0.0 &&
     xx.is_finite() &&
     rate > 0.0 &&
@@ -357,6 +349,112 @@ fn rescreen_bursts(
 }
 
 ///|
+// Two adjacent faults can dominate the MAD of the six-neighbour estimates
+// in very short logs. Try a Theil-Sen line (at most 276 slopes), only when
+// 3/4 of the pulses closely agree and the rest form one distinct plateau.
+fn short_plateau(
+  pairs : Array[Pair],
+  ref_origin : Double,
+  dev_origin : Double,
+  options : CalibrationOptions,
+) -> Array[Double]? {
+  let n = pairs.length()
+  guard n >= 8 && n <= 24 else { return None }
+  let slopes : Array[Double] = []
+  let spacings : Array[Double] = []
+  for i in 1..<n {
+    spacings.push(pairs[i].device_s - pairs[i - 1].device_s)
+    for j in 0..<i {
+      let slope = (pairs[i].reference_s - pairs[j].reference_s) /
+        (pairs[i].device_s - pairs[j].device_s)
+      guard slope > 0.0 && slope.is_finite() else { return None }
+      slopes.push(slope)
+    }
+  }
+  // A smooth rate change across a long silence can look like a jump.
+  let spacing = median_in_place(spacings)
+  guard spacings[n - 2] <= spacing * options.long_gap_multiplier else {
+    return None
+  }
+  let rate = median_in_place(slopes)
+  let values = pairs.map(pair => {
+    pair.reference_s - ref_origin - rate * (pair.device_s - dev_origin)
+  })
+  let center = median_in_place(values.copy())
+  let floor_s = options.outlier_floor_ms / 1_000.0
+  let mut first = -1
+  let mut width = 0
+  for i, value in values.iter2() {
+    let delta = (value - center).abs()
+    if delta <= floor_s * 0.5 {
+      continue
+    }
+    if first < 0 {
+      first = i
+    }
+    guard i == first + width &&
+      delta > 2.0 * floor_s &&
+      (value - values[first]).abs() <= floor_s * 0.5 else {
+      return None
+    }
+    width += 1
+  }
+  if width >= 2 && width <= n / 4 {
+    Some(values)
+  } else {
+    None
+  }
+}
+
+///|
+// Two pulses isolated by a long silence still measure a local rate. Distant
+// neighbours can outvote both. Check the bridge against linear rate drift
+// using secant rates measured at the midpoints of the flanking intervals.
+fn restore_gap_pair(
+  pairs : Array[Pair],
+  deviations : Array[Double],
+  center : Double,
+  limit : Double,
+  gap_multiplier : Double,
+  leading : Bool,
+) -> Unit {
+  guard pairs.length() >= 7 else { return }
+  let i = if leading { 0 } else { pairs.length() - 2 }
+  guard (deviations[i] - center).abs() > limit &&
+    (deviations[i + 1] - center).abs() > limit else {
+    return
+  }
+  let j = if leading { 0 } else { i - 2 }
+  let accepted = if leading { 2 } else { j }
+  guard (deviations[accepted] - center).abs() <= limit &&
+    (deviations[accepted + 1] - center).abs() <= limit else {
+    return
+  }
+  let a = pairs[j]
+  let b = pairs[j + 1]
+  let c = pairs[j + 2]
+  let d = pairs[j + 3]
+  let left = b.device_s - a.device_s
+  let gap = c.device_s - b.device_s
+  let right = d.device_s - c.device_s
+  guard left > 0.0 && right > 0.0 && gap > gap_multiplier * left.max(right) else {
+    return
+  }
+  let before = (b.reference_s - a.reference_s) / left
+  let after = (d.reference_s - c.reference_s) / right
+  let weight = (gap + left) / (2.0 * gap + left + right)
+  let rate = before + weight * (after - before)
+  let error = (c.reference_s - b.reference_s - rate * gap).abs()
+  if before > 0.0 &&
+    after > 0.0 &&
+    (before - after).abs() <= 0.001 * before.min(after) &&
+    error <= limit {
+    deviations[i] = center
+    deviations[i + 1] = center
+  }
+}
+
+///|
 /// Screen departures from the local drift curve, using a robust common rate
 /// and two independent time origins to keep the residuals well-scaled.
 fn screen_pairs(
@@ -403,20 +501,25 @@ fn screen_pairs(
       "At least 3 shared pulses with finite residuals are required",
     )
   }
-  let residual_center = median_in_place(residuals.copy())
-  let deviations = Array::makei(candidates.length(), i => {
-    let estimates = if candidates.length() >= 7 {
-      residual_estimates(candidates, residuals, i, 3)
-    } else {
-      []
-    }
-    let trend = if estimates.length() >= 2 {
-      median_in_place(estimates)
-    } else {
-      residual_center
-    }
-    residuals[i] - trend
-  })
+  let plateau = short_plateau(candidates, ref_origin, dev_origin, options)
+  let deviations = if plateau is Some(values) {
+    values
+  } else {
+    let residual_center = median_in_place(residuals.copy())
+    Array::makei(candidates.length(), i => {
+      let estimates = if candidates.length() >= 7 {
+        residual_estimates(candidates, residuals, i, 3)
+      } else {
+        []
+      }
+      let trend = if estimates.length() >= 2 {
+        median_in_place(estimates)
+      } else {
+        residual_center
+      }
+      residuals[i] - trend
+    })
+  }
   let finite_deviations = deviations.filter(value => value.is_finite())
   guard finite_deviations.length() >= 3 else {
     raise CalibrationError(
@@ -437,7 +540,19 @@ fn screen_pairs(
   let span = candidates[candidates.length() - 1].reference_s -
     candidates[0].reference_s
   let accepted = inclusive_limit(limit, span)
-  rescreen_bursts(candidates, residuals, deviations, center, accepted)
+  if plateau is None {
+    rescreen_bursts(candidates, residuals, deviations, center, accepted)
+    for leading in [true, false] {
+      restore_gap_pair(
+        candidates,
+        deviations,
+        center,
+        accepted,
+        options.long_gap_multiplier,
+        leading,
+      )
+    }
+  }
   let inliers : Array[Pair] = []
   let rejected : Array[String] = []
   let mut candidate = 0

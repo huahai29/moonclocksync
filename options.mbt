@@ -72,6 +72,11 @@ fn numeric_json(value : Json, field : String) -> Double raise ClockError {
   guard value is Number(number, ..) && number.is_finite() else {
     raise InvalidInput(field, "Expected a finite JSON number")
   }
+  if number == 0.0 &&
+    value is Number(_, repr=Some(text)) &&
+    nonzero_mantissa(text[:]) {
+    raise InvalidInput(field, "Nonzero JSON number underflowed to zero")
+  }
   number
 }
 
@@ -88,10 +93,40 @@ fn option_number(
 }
 
 ///|
+// A JSON token like 3.000000000000000001 rounds to exactly 3 in binary64.
+// Check the decimal point against the last significant digit before conversion.
+fn integral_mantissa(text : String) -> Bool {
+  let mut fractional = 0
+  let mut trailing_zeros = 0
+  let mut after_point = false
+  for i, c in text.iter2() {
+    if c == 'e' || c == 'E' {
+      let exponent = @string.parse_int(text[i + 1:], radix=10) catch {
+        _ => return false
+      }
+      return exponent >= fractional - trailing_zeros
+    } else if c == '.' {
+      after_point = true
+    } else {
+      if after_point {
+        fractional += 1
+      }
+      trailing_zeros = if c == '0' { trailing_zeros + 1 } else { 0 }
+    }
+  }
+  trailing_zeros >= fractional
+}
+
+///|
 fn json_count(value : Json, field : String) -> Int32 raise ClockError {
   let number = numeric_json(value, field)
   guard number >= 0.0 && number <= 100_000.0 && number == number.floor() else {
     raise InvalidInput(field, "Expected an integer between 0 and 100000")
+  }
+  if number != 0.0 &&
+    value is Number(_, repr=Some(text)) &&
+    !integral_mantissa(text) {
+    raise InvalidInput(field, "Expected an integral JSON number")
   }
   number.to_int()
 }

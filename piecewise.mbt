@@ -161,18 +161,3 @@ fn interpolate_time(model : ClockModel, time_s : Double) -> Double {
     knot_image(model, right),
   )
 }
-
-///|
-fn interpolate_segment(
-  x : Double,
-  start_x : Double,
-  end_x : Double,
-  start_y : Double,
-  end_y : Double,
-) -> Double {
-  if x == end_x {
-    return end_y
-  }
-  let fraction = (x - start_x) / (end_x - start_x)
-  (start_y + fraction * (end_y - start_y)).min(end_y)
-}

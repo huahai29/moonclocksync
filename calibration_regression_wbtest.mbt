@@ -524,3 +524,114 @@ test "nonfinite drift and threshold arithmetic never reach a report" {
     }),
   )
 }
+
+///|
+test "an exact one-ULP epoch offset survives rounding of the mean origin" {
+  let tick = 1.0 / 4194304.0
+  for epoch in [1700000000.0, -1700000000.0] {
+    for n in [4, 8, 120] {
+      let device = Array::makei(n, i => {
+        Event::new(epoch + i.to_double() * (1.0 + tick), pulse_id=i.to_string())
+      })
+      let reference = device.map(d => {
+        Event::new(d.time_s + tick, pulse_id=d.pulse_id)
+      })
+      let fit = calibrate(reference, device)
+      assert_eq(fit.model.rate, 1.0)
+      assert_eq(fit.model.reference_origin_s - fit.model.device_origin_s, tick)
+      let check = check_model(fit.model, reference, device, max_error_ms=0.0)
+      assert_eq(check.exceeded_pulses, Some(0))
+    }
+  }
+}
+
+///|
+test "a two-pulse shift cannot bias short fits or eject a healthy neighbour" {
+  for count in [10, 8, 9, 12, 15, 16, 20, 24] {
+    for start in 0..<(count - 1) {
+      for sign in [-1.0, 1.0] {
+        let (reference, device) = audit_logs(
+          count,
+          i => 20.0 + i.to_double() * 1.000075,
+          i => {
+            i.to_double() +
+            (if i == start || i == start + 1 { sign * 0.02 } else { 0.0 })
+          },
+        )
+        let fitted = calibrate(reference, device)
+        assert_eq(fitted.rejected_ids, [
+          start.to_string(),
+          (start + 1).to_string(),
+        ])
+        assert_true((fitted.drift_ppm - 75.0).abs() < 1.0e-7)
+        // The edge of a recording may be a real step, not a temporary fault.
+        let ends = if start == 0 || start + 2 == count { 1 } else { 2 }
+        assert_eq(fitted.continuity.breaks, ends)
+      }
+    }
+  }
+}
+
+///|
+test "short fits retain smooth curvature and ordinary jitter" {
+  for count in [8, 10, 12, 16, 24] {
+    for curvature in [-0.000045, 0.0, 0.000045] {
+      let (reference, device) = audit_logs(
+        count,
+        i => {
+          let t = i.to_double()
+          let jitter = (i % 3 - 1).to_double() * 0.00005
+          20.0 + t * 1.000075 + curvature * t * t + jitter
+        },
+        i => i.to_double(),
+      )
+      assert_true(calibrate(reference, device).rejected_ids.is_empty())
+    }
+  }
+}
+
+///|
+test "two remote pulses survive a smooth change in rate but expose a clock jump" {
+  for count in [10, 80] {
+    for leading in [true, false] {
+      let remote = (i : Int32) => if leading { i < 2 } else { i >= count - 2 }
+      let stamp = (i : Int32) => {
+        i.to_double() +
+        (if remote(i) { if leading { -300.0 } else { 300.0 } } else { 0.0 })
+      }
+      for step in [0.0, -0.02, 0.02] {
+        let (reference, device) = audit_logs(
+          count,
+          i => curved_time(stamp(i)) + (if remote(i) { step } else { 0.0 }),
+          stamp,
+        )
+        let fitted = calibrate(reference, device)
+        if step == 0.0 {
+          assert_true(fitted.rejected_ids.is_empty())
+          assert_eq(fitted.coverage.long_gaps, 1)
+        } else {
+          let start = if leading { 0 } else { count - 2 }
+          assert_eq(fitted.rejected_ids, [
+            start.to_string(),
+            (start + 1).to_string(),
+          ])
+          assert_true(fitted.continuity.breaks > 0)
+        }
+      }
+    }
+  }
+}
+
+///|
+test "even medians retain subnormal ticks and never overflow finite endpoints" {
+  let tick = 5.0e-324
+  let huge = 1.7976931348623157e308
+  for sign in [1.0, -1.0] {
+    let small = sign * tick
+    let large = sign * huge
+    assert_eq(median_in_place([small, small]), small)
+    assert_eq(median_in_place([small, 3.0 * small]), 2.0 * small)
+    assert_eq(median_in_place([large, large]), large)
+  }
+  assert_eq(median_in_place([huge, -huge]), 0.0)
+}

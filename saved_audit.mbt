@@ -22,7 +22,10 @@ fn break_count(value : Json?, field : String) -> Int32? raise ClockError {
 }
 
 ///|
-fn needs_training_check(value : Json?) -> Bool raise ClockError {
+fn needs_training_check(
+  value : Json?,
+  known_break : Bool,
+) -> Bool raise ClockError {
   match value {
     None => false
     Some(Array(reasons)) => {
@@ -34,6 +37,10 @@ fn needs_training_check(value : Json?) -> Bool raise ClockError {
           )
         }
         match name {
+          "reported_training_discontinuity" | "training_discontinuity" =>
+            if !known_break {
+              required = true
+            }
           "evidence_reused"
           | "training_incomplete"
           | "inconsistent_training_and_evidence"
@@ -48,37 +55,55 @@ fn needs_training_check(value : Json?) -> Bool raise ClockError {
 }
 
 ///|
+// Diagnostics may describe the same break at different levels of a report.
+fn combine_breaks(a : Int32?, b : Int32?) -> Int32? {
+  match (a, b) {
+    (Some(x), Some(y)) => Some(x.max(y))
+    (Some(_), None) => a
+    _ => b
+  }
+}
+
+///|
+fn audit_history(fields : Map[String, Json]) -> (Int32?, Bool) raise ClockError {
+  let raw = break_count(fields.get("continuity"), "continuity.breaks")
+  match fields.get("audit") {
+    None => (raw, false)
+    Some(Object(check)) => {
+      let strict = break_count(
+        check.get("training_continuity"),
+        "audit.training_continuity.breaks",
+      )
+      let previous = match check.get("reported_training_breaks") {
+        None => None
+        Some(n) => Some(json_count(n, "audit.reported_training_breaks"))
+      }
+      let count = combine_breaks(raw, combine_breaks(strict, previous))
+      (
+        count,
+        needs_training_check(check.get("reasons"), count.unwrap_or(0) > 0),
+      )
+    }
+    _ => raise InvalidInput("audit", "Expected an audit object")
+  }
+}
+
+///|
 pub fn read_audit_source(value : Json) -> AuditSource raise ClockError {
   guard value is Object(outer) else {
     raise InvalidInput("model", "Expected a JSON object")
   }
   let model = read_clock_model(value)
-  let fields = match outer.get("calibration") {
-    Some(Object(report)) => report
-    None => outer
-    _ => raise InvalidInput("calibration", "Expected a JSON object")
+  let (current, recheck) = audit_history(outer)
+  let (nested, prior_recheck) = match outer.get("calibration") {
+    Some(Object(report)) => audit_history(report)
+    _ => (None, false)
   }
-  let raw = break_count(fields.get("continuity"), "continuity.breaks")
-  let (strict, needs_training) = match outer.get("audit") {
-    None => (None, false)
-    Some(Object(check)) =>
-      (
-        break_count(
-          check.get("training_continuity"),
-          "audit.training_continuity.breaks",
-        ),
-        needs_training_check(check.get("reasons")),
-      )
-    _ => raise InvalidInput("audit", "Expected an audit object")
+  {
+    model,
+    reported_breaks: combine_breaks(current, nested),
+    needs_training: recheck || prior_recheck,
   }
-  // The same interval may break both tests. Keep the larger count rather
-  // than double-counting it or losing the stricter diagnostic on reload.
-  let reported_breaks = match (raw, strict) {
-    (Some(a), Some(b)) => Some(a.max(b))
-    (Some(_), None) => raw
-    _ => strict
-  }
-  { model, reported_breaks, needs_training, }
 }
 
 ///|

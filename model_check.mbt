@@ -50,10 +50,35 @@ pub fn check_model(
 }
 
 ///|
+// Strict pulse checks use the same binary64 inputs and closed limits as
+// event bounds. Rounding the nonnegative magnitude up to a Double preserves
+// the exact <= comparison against any representable limit.
+fn strict_pulse_error(
+  aligned : Double,
+  observed : Double,
+) -> Double raise ClockError {
+  guard aligned.is_finite() else {
+    raise CalibrationError("Validation error overflowed")
+  }
+  if aligned == observed {
+    return 0.0
+  }
+  let bits = clock_precision(aligned).max(clock_precision(observed))
+  let delta = ticks(aligned, bits) - ticks(observed, bits)
+  let ms = clock_ratio(delta.abs() * 1000N, 1N << bits, upper=true)
+  if delta < 0N {
+    -ms
+  } else {
+    ms
+  }
+}
+
+///|
 fn score_model(
   model : ClockModel,
   matched : MatchedPulses,
   max_error_ms : Double?,
+  strict~ : Bool = false,
 ) -> ModelCheck raise ClockError {
   guard !matched.pairs.is_empty() else {
     raise CalibrationError(
@@ -65,18 +90,27 @@ fn score_model(
   let mut exceeded = 0
   let errors = matched.pairs.map(pair => {
     let aligned = model.apply(pair.device_s)
-    let signed_ms = (aligned - pair.reference_s) * 1_000.0
+    let signed_ms = if strict {
+      strict_pulse_error(aligned, pair.reference_s)
+    } else {
+      (aligned - pair.reference_s) * 1_000.0
+    }
     if signed_ms.abs() > worst_signed_ms.abs() {
       worst = pair
       worst_signed_ms = signed_ms
     }
-    if max_error_ms is Some(limit) &&
-      signed_ms.abs() >
-      inclusive_limit(
-        limit,
-        aligned.abs().max(pair.reference_s.abs()) * 1_000.0,
-      ) {
-      exceeded += 1
+    if max_error_ms is Some(limit) {
+      let accepted = if strict {
+        limit
+      } else {
+        inclusive_limit(
+          limit,
+          aligned.abs().max(pair.reference_s.abs()) * 1_000.0,
+        )
+      }
+      if signed_ms.abs() > accepted {
+        exceeded += 1
+      }
     }
     signed_ms.abs()
   })

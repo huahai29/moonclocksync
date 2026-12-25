@@ -115,6 +115,8 @@ priv struct MatchInterval {
   d_active_end : Int32
   r0 : Double
   d0 : Double
+  r1 : Double
+  d1 : Double
   r_span : Double
   d_span : Double
   bracketed : Bool
@@ -133,12 +135,24 @@ fn matching_precision(
 }
 
 ///|
+priv struct CandidateBounds {
+  area : MatchInterval
+  d : Double
+  bound : Double?
+  tolerance : Double
+  expected_s : Double
+  min_s : Double
+  max_s : Double
+}
+
+///|
 fn candidate_bounds(
-  delta : Double,
+  d : Double,
   area : MatchInterval,
   tolerance : Double,
   bound : Double?,
-) -> (Double, Double, Double) {
+) -> CandidateBounds {
+  let delta = d - area.d0
   let expected_s = if area.d_span == area.r_span {
     delta
   } else {
@@ -165,7 +179,152 @@ fn candidate_bounds(
       }
     }
   }
-  (expected_s, min_s, max_s)
+  { area, d, bound, tolerance, expected_s, min_s, max_s, }
+}
+
+///|
+fn chord_error(span : Double) -> Double {
+  span * (16.0 * DOUBLE_EPSILON) + 16.0 * 1UL.reinterpret_as_double()
+}
+
+///|
+// Exact signed deviation multiplied by the device span in common ticks.
+// Use the original endpoints, since even the spans may already be rounded.
+fn scaled_chord_error(
+  first : (Double, Double),
+  last : (Double, Double),
+  point : (Double, Double),
+  limit : Double,
+) -> (@bigint.BigInt, @bigint.BigInt, Int32) {
+  let (r0, d0) = first
+  let (r1, d1) = last
+  let (r, d) = point
+  let bits = clock_precision(r0)
+    .max(clock_precision(d0))
+    .max(clock_precision(r1))
+    .max(clock_precision(d1))
+    .max(clock_precision(r))
+    .max(clock_precision(d))
+    .max(clock_precision(limit))
+  let x = ticks(d0, bits)
+  let y = ticks(r0, bits)
+  let dr = ticks(r1, bits) - y
+  let dd = ticks(d1, bits) - x
+  ((ticks(r, bits) - y) * dd - (ticks(d, bits) - x) * dr, dd, bits)
+}
+
+///|
+fn before_cone_boundary(
+  origin : (Double, Double),
+  point : (Double, Double),
+  limit : Double,
+  rate : Double,
+  upper : Bool,
+) -> Bool {
+  let (r0, d0) = origin
+  let (r, d) = point
+  let bits = clock_precision(r0)
+    .max(clock_precision(d0))
+    .max(clock_precision(r))
+    .max(clock_precision(d))
+    .max(clock_precision(limit))
+  let rate_bits = clock_precision(rate)
+  let delta = ticks(d, bits) - ticks(d0, bits)
+  let offset = (ticks(r, bits) - ticks(r0, bits) - delta) << rate_bits
+  let width = (ticks(limit, bits) << rate_bits) +
+    delta.abs() * ticks(rate, rate_bits)
+  if upper {
+    offset <= width
+  } else {
+    offset < -width
+  }
+}
+
+///|
+// Endpoint subtraction and projection may round in either direction. Only
+// resolve uncertain boundaries exactly. Both cursors remain monotone.
+fn CandidateBounds::before_boundary(
+  self : CandidateBounds,
+  r : Double,
+  margin : Double,
+  upper~ : Bool,
+) -> Bool {
+  let area = self.area
+  let d = self.d
+  let limit = self.tolerance + margin
+  let boundary = if upper { self.max_s + margin } else { self.min_s - margin }
+  let bound = self.bound
+  let elapsed = r - area.r0
+  let scale = if bound is None {
+    area.r_span
+  } else {
+    area.r_span.max(area.d_span)
+  }
+  if limit.is_finite() && (elapsed - boundary).abs() <= chord_error(scale) {
+    if bound is Some(rate) {
+      let first = before_cone_boundary(
+        (area.r0, area.d0),
+        (r, d),
+        limit,
+        rate,
+        upper,
+      )
+      // Upper bounds are intersected with min, lower bounds with max.
+      if !area.bracketed || first != upper {
+        return first
+      }
+      return before_cone_boundary(
+        (area.r1, area.d1),
+        (r, d),
+        limit,
+        rate,
+        upper,
+      )
+    }
+    let (num, dd, bits) = scaled_chord_error(
+      (area.r0, area.d0),
+      (area.r1, area.d1),
+      (r, d),
+      limit,
+    )
+    let width = ticks(limit, bits) * dd
+    return if upper { num <= width } else { num < -width }
+  }
+  if upper {
+    elapsed <= boundary
+  } else {
+    elapsed < boundary
+  }
+}
+
+///|
+// The sweep is conservative about competitors. A sole candidate must also
+// pass the actual chord test. Subtracting a remote origin can hide a miss
+// even when the two pulse times themselves retain all their precision.
+fn chord_residual(
+  first : (Double, Double),
+  last : (Double, Double),
+  point : (Double, Double),
+  estimate : Double,
+  limit : Double,
+) -> Double? raise ClockError {
+  let (r0, _) = first
+  let (r1, _) = last
+  // For interpolation and extrapolation by at most one anchor span, the
+  // elapsed comparisons have error O(epsilon * reference span). Stay on
+  // the float path away from both acceptance and refinement thresholds.
+  let error = chord_error((r1 - r0).abs())
+  if (estimate - limit).abs() > error &&
+    (estimate - limit * 0.25).abs() > error + limit * 1.0e-9 {
+    return if estimate <= limit { Some(estimate) } else { None }
+  }
+  let (signed, dd, bits) = scaled_chord_error(first, last, point, limit)
+  let num = signed.abs()
+  if num > ticks(limit, bits) * dd.abs() {
+    None
+  } else {
+    Some(clock_ratio(num, dd.abs() << bits, upper=true))
+  }
 }
 
 ///|
@@ -179,7 +338,7 @@ fn match_interval(
   inferred : InferredPairs,
   promote : Array[PulseAnchor],
   promote_refined : Bool,
-) -> Unit {
+) -> Unit raise ClockError {
   if area.r_begin == area.r_end || area.d_begin == area.d_end {
     reference.no_candidate += area.r_active_end - area.r_active_begin
     device.no_candidate += area.d_active_end - area.d_active_begin
@@ -192,24 +351,32 @@ fn match_interval(
   let mut lower = area.r_begin
   let mut upper = area.r_begin
   for d in area.d_begin..<area.d_end {
-    let delta = device.times[d] - area.d0
-    let (expected_s, min_s, max_s) = candidate_bounds(
-      delta, area, accepted_s, bound,
-    )
+    let limits = candidate_bounds(device.times[d], area, accepted_s, bound)
     while lower < area.r_end &&
-          reference.times[lower] - area.r0 < min_s - guard_s {
+          limits.before_boundary(reference.times[lower], guard_s, upper=false) {
       lower += 1
     }
     upper = upper.max(lower)
     while upper < area.r_end &&
-          reference.times[upper] - area.r0 <= max_s + guard_s {
+          limits.before_boundary(reference.times[upper], guard_s, upper=true) {
       upper += 1
     }
     let residual_s = if upper == lower + 1 {
-      let observed_s = reference.times[lower] - area.r0
-      let residual = (observed_s - expected_s).abs()
-      if observed_s >= min_s && observed_s <= max_s && residual <= accepted_s {
-        Some(residual)
+      let r = reference.times[lower]
+      let residual = (r - area.r0 - limits.expected_s).abs()
+      if bound is None ||
+        guard_s == 0.0 ||
+        (
+          !limits.before_boundary(r, 0.0, upper=false) &&
+          limits.before_boundary(r, 0.0, upper=true)
+        ) {
+        chord_residual(
+          (area.r0, area.d0),
+          (area.r1, area.d1),
+          (r, device.times[d]),
+          residual,
+          accepted_s,
+        )
       } else {
         None
       }
@@ -282,8 +449,10 @@ fn bracket(
 ) -> MatchInterval raise ClockError {
   let r0 = reference.times[first.reference_pulse - 1]
   let d0 = device.times[first.device_pulse - 1]
-  let r_span = reference.times[last.reference_pulse - 1] - r0
-  let d_span = device.times[last.device_pulse - 1] - d0
+  let r1 = reference.times[last.reference_pulse - 1]
+  let d1 = device.times[last.device_pulse - 1]
+  let r_span = r1 - r0
+  let d_span = d1 - d0
   guard r_span.is_finite() && d_span.is_finite() else {
     raise CalibrationError("Trusted anchor interval overflowed")
   }
@@ -302,6 +471,8 @@ fn bracket(
     d_active_end: d_end,
     r0,
     d0,
+    r1,
+    d1,
     r_span,
     d_span,
     bracketed: true,
@@ -392,27 +563,31 @@ fn extend_matching(
   let mut r_scan_end = r_active_end
   let mut d_scan_end = d_active_end
   if d_active_begin < first.device_pulse - 1 {
-    let (_, min_s, _) = candidate_bounds(
-      device.times[d_active_begin] - start.d0,
+    let limits = candidate_bounds(
+      device.times[d_active_begin],
       before_area,
       before_tol,
       Some(bound),
     )
     while r_scan_begin > 0 &&
-          reference.times[r_scan_begin - 1] - start.r0 >= min_s - before_guard {
+          !limits.before_boundary(
+            reference.times[r_scan_begin - 1],
+            before_guard,
+            upper=false,
+          ) {
       r_scan_begin -= 1
     }
   }
   if r_active_begin < first.reference_pulse - 1 {
-    let r_far = reference.times[r_active_begin] - start.r0
+    let r_far = reference.times[r_active_begin]
     while d_scan_begin > 0 {
-      let (_, _, max_s) = candidate_bounds(
-        device.times[d_scan_begin - 1] - start.d0,
+      let limits = candidate_bounds(
+        device.times[d_scan_begin - 1],
         before_area,
         before_tol,
         Some(bound),
       )
-      if r_far <= max_s + before_guard {
+      if limits.before_boundary(r_far, before_guard, upper=true) {
         d_scan_begin -= 1
       } else {
         break
@@ -420,27 +595,31 @@ fn extend_matching(
     }
   }
   if d_active_end > last.device_pulse {
-    let (_, _, max_s) = candidate_bounds(
-      device.times[d_active_end - 1] - d_last,
+    let limits = candidate_bounds(
+      device.times[d_active_end - 1],
       after_area,
       after_tol,
       Some(bound),
     )
     while r_scan_end < reference.times.length() &&
-          reference.times[r_scan_end] - r_last <= max_s + after_guard {
+          limits.before_boundary(
+            reference.times[r_scan_end],
+            after_guard,
+            upper=true,
+          ) {
       r_scan_end += 1
     }
   }
   if r_active_end > last.reference_pulse {
-    let r_far = reference.times[r_active_end - 1] - r_last
+    let r_far = reference.times[r_active_end - 1]
     while d_scan_end < device.times.length() {
-      let (_, min_s, _) = candidate_bounds(
-        device.times[d_scan_end] - d_last,
+      let limits = candidate_bounds(
+        device.times[d_scan_end],
         after_area,
         after_tol,
         Some(bound),
       )
-      if r_far >= min_s - after_guard {
+      if !limits.before_boundary(r_far, after_guard, upper=false) {
         d_scan_end += 1
       } else {
         break
@@ -471,6 +650,8 @@ fn extend_matching(
     d_active_end,
     r0: r_last,
     d0: d_last,
+    r1: ending.r0,
+    d1: ending.d0,
     bracketed: false,
   }
   for area in [before, after] {
@@ -591,7 +772,15 @@ pub fn match_edges_configured(
           )
         }
       }
-      let ppm = (area.r_span / area.d_span - 1.0) * 1_000_000.0
+      // Rounding either span or their ratio first can make different
+      // intervals appear identical even when the endpoints differ.
+      let bits = clock_precision(area.r0)
+        .max(clock_precision(area.r1))
+        .max(clock_precision(area.d0))
+        .max(clock_precision(area.d1))
+      let dr = ticks(area.r1, bits) - ticks(area.r0, bits)
+      let dd = ticks(area.d1, bits) - ticks(area.d0, bits)
+      let ppm = nearest_ratio((dr - dd) * 1000000N, dd)
       intervals.push({
         first: anchors[i - 1],
         last: anchor,
@@ -603,6 +792,24 @@ pub fn match_edges_configured(
           None
         },
       })
+    }
+  }
+  if options.max_rate_ppm is Some(ppm) {
+    // A marker has one offset, shared by both incident intervals. Pairwise
+    // checks alone can spend both endpoint error budgets at every step.
+    // Retain the same relative rounding cap as the preceding closed tests.
+    let points : Array[Pair] = anchors.map(a => {
+      id: "",
+      reference_s: reference.pulse_times[a.reference_pulse - 1],
+      device_s: device.pulse_times[a.device_pulse - 1],
+    })
+    let noise = (tolerance_ms + tolerance_ms * 1.0e-9).min(
+      0x7fefffffffffffffUL.reinterpret_as_double(),
+    )
+    guard consistent_markers(points, ppm + ppm * 1.0e-9, noise) else {
+      raise InvalidInput(
+        "anchors", "Trusted anchors are jointly inconsistent with the supplied clock rate bound",
+      )
     }
   }
   let mut current_anchors = anchors
