@@ -83,6 +83,15 @@ function checkQuickStartCommands() {
 
     const reportPath = join(work, 'alignment.json');
     writeFileSync(reportPath, JSON.stringify(aligned), 'utf8');
+    assert.equal(JSON.parse(runCli('verify-receipt', reportPath, timeline)).passed, true);
+    const network = ['network', 'examples/network-marks.csv', 'examples/network-queries.csv',
+      '--max-rate-ppm', '50', '--anchor-error-ms', '0.05'];
+    const delays = JSON.parse(runCli(...network));
+    assert.equal(delays.status, 'passed');
+    assert.ok(Math.abs(delays.delays[0].upper_ms - 6.3003) < 1e-11);
+    assert.match(runCli(...network, '--html'), /<details class="pass">/);
+    network[2] = 'examples/network-faults.csv';
+    assert.equal(JSON.parse(runExpecting(3, ...network)).delays[1].status, 'insufficient');
     const appliedOut = join(work, 'converted.csv');
     const applied = JSON.parse(runCli('apply', reportPath, 'examples/device.csv', appliedOut));
     assert.equal(applied.applied_rows, 11);
@@ -168,4 +177,4 @@ for (const file of markdownFiles) {
 }
 const optionCount = checkOptionsDocumented();
 checkQuickStartCommands();
-console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 17 CLI flows.`);
+console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 21 CLI flows.`);

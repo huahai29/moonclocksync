@@ -59,6 +59,9 @@ jobs:
           mkdir -p artifacts
           moon run --target wasm-gc tests/acceptance > artifacts/acceptance.json
           moon run --target wasm-gc tests/reference > artifacts/reference.json
+          for backend in js wasm-gc wasm native; do
+            moon run --target "$backend" tests/network_reference > "artifacts/network-$backend.json"
+          done
           python tests/package_smoke.py
       - name: Coverage budget, docs, oracle, CLI, and consistency manifest
         shell: bash
@@ -71,16 +74,16 @@ jobs:
           node tests/consistency.mjs
       - name: Performance smoke tests
         run: node scripts/benchmark.mjs --quick
-      - name: Fetch the published 0.10.1 baseline
+      - name: Fetch the published 0.11.0 baseline
         if: github.event_name == 'workflow_dispatch'
         uses: actions/checkout@v4
         with:
-          ref: da158337a8c1add92ce56b2a7b2fd4407676a931
-          path: _build/bench-0.10.1
+          ref: fca72261b83fb3f2521ca003823ebe7125a57440
+          path: _build/bench-0.11.0
           persist-credentials: false
       - name: Compare full benchmarks on the same runner
         if: github.event_name == 'workflow_dispatch'
-        run: node scripts/benchmark.mjs --against _build/bench-0.10.1
+        run: node scripts/benchmark.mjs --against _build/bench-0.11.0
       - name: Upload validation artifacts
         if: always()
         uses: actions/upload-artifact@v4

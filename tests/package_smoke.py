@@ -32,13 +32,16 @@ def main():
             assert {"planning.mbt", "drift.mbt", "cmd/main/plan.mbt", "examples/audit/main.mbt"} <= set(names)
             assert {"conversion.mbt", "timeline.mbt", "examples/stream/main.mbt",
                     "examples/stream/moon.pkg", "THIRD_PARTY_NOTICES.md"} <= set(names)
+            assert {"network.mbt", "network_graph.mbt", "network_csv.mbt", "examples/network/main.mbt",
+                    "examples/network-marks.csv", "examples/network-queries.csv", "cmd/main/receipt.mbt",
+                    "cmd/main/network_report.mbt", "cmd/main/report_style.mbt"} <= set(names)
             package.extractall(library)
         consumer.mkdir()
         (workspace / "moon.work").write_text('members = ["library", "consumer"]\n', encoding="utf8")
         (consumer / "moon.mod").write_text(
             'name = "example/consumer"\nversion = "0.1.0"\n'
             f'import {{ "huahai29/moonclocksync@{version}" }}\n', encoding="utf8")
-        for example in ("audit", "stream"):
+        for example in ("audit", "stream", "network"):
             for filename in ("main.mbt", "moon.pkg"):
                 shutil.copyfile(library / "examples" / example / filename, consumer / filename)
             targets = ("wasm-gc", "js") if example == "audit" else ("wasm-gc", "js", "wasm", "native")
@@ -54,6 +57,10 @@ def main():
                     assert data["markers"] == 191 and data["guidance"]["max_distance_s"] == 20
                     assert data["gap"] == data["overall"] == "insufficient"
                     assert abs(data["worst_ms"] - 2.45) < 1e-12, data
+                elif example == "network":
+                    assert data["delay"]["status"] == "passed"
+                    assert abs(data["delay"]["lower_ms"] - 4.69975) < 1e-12
+                    assert abs(data["delay"]["upper_ms"] - 5.30025) < 1e-12
                 else:
                     assert data["aligned_s"] == [17, 13, 17] and data["original_s"] == [5, 1, 5]
                     assert data["csv_code_units"] > 0

@@ -9,6 +9,31 @@ pub struct CorrectionKnot {
 pub extend CorrectionKnot with ToJson::{to_json}
 
 ///|
+// Compare against the mathematical grid defined by the stored endpoints.
+// The rounded offset and grid boundary each involve at most three operations.
+// Only near a boundary do we need the exact cross product in integer ticks.
+fn before_boundary(
+  first : Double,
+  last : Double,
+  x : Double,
+  slot : Int32,
+  count : Int32,
+  boundary : Double,
+  slack : Double,
+) -> Bool {
+  let distance = x - first
+  if (distance - boundary).abs() > slack {
+    return distance < boundary
+  }
+  let bits = clock_precision(first)
+    .max(clock_precision(last))
+    .max(clock_precision(x))
+  let origin = ticks(first, bits)
+  (ticks(x, bits) - origin) * @bigint.BigInt::from_int(count) <
+  (ticks(last, bits) - origin) * @bigint.BigInt::from_int(slot)
+}
+
+///|
 // The inliers are already strictly ordered on both clocks. Search boundaries
 // instead of materializing every bin again when a sparse grid needs coarsening.
 fn supported_windows(
@@ -18,6 +43,8 @@ fn supported_windows(
   min_pulses : Int32,
 ) -> Array[(Int32, Int32)] raise ClockError {
   let first = inliers[0].device_s
+  let last = inliers[inliers.length() - 1].device_s
+  let slack = span * (8.0 * DOUBLE_EPSILON) + 2.0e-323
   for count = max_windows; count >= 3; count = count - 1 {
     let windows : Array[(Int32, Int32)] = []
     let mut start = 0
@@ -25,8 +52,7 @@ fn supported_windows(
       let mut low = start
       let mut high = inliers.length()
       if slot < count {
-        // Multiply before division. For example, 15 / 22 * 22 rounds
-        // below 15 and would move an exact boundary into the previous bin.
+        // An approximate boundary is sufficient for well-separated samples.
         let scaled = span * slot.to_double()
         let boundary = if scaled.is_finite() {
           scaled / count.to_double()
@@ -35,7 +61,15 @@ fn supported_windows(
         }
         while low < high {
           let mid = low + (high - low) / 2
-          if inliers[mid].device_s - first < boundary {
+          if before_boundary(
+              first,
+              last,
+              inliers[mid].device_s,
+              slot,
+              count,
+              boundary,
+              slack,
+            ) {
             low = mid + 1
           } else {
             high = mid
@@ -104,7 +138,7 @@ fn fit_grid(
     let (start, end) = window
     let middle = start + (end - start) / 2
     let device_time_s = if (end - start) % 2 == 0 {
-      inliers[middle - 1].device_s * 0.5 + inliers[middle].device_s * 0.5
+      median_pair(inliers[middle - 1].device_s, inliers[middle].device_s)
     } else {
       inliers[middle].device_s
     }

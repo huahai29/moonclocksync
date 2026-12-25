@@ -8,9 +8,9 @@ extern "js" fn open_input(path : String, limit_mib : Int32) -> Input =
   #| (path, limitMib) => {
   #|   const fs = process.getBuiltinModule('node:fs');
   #|   const opts = {bigint:true};
-  #|   const limit = limitMib * 1024 * 1024;
-  #|   const overflow = () => new Error('input exceeds ' + limitMib + ' MiB');
-  #|   const src = { path, limit, overflow, size:0 };
+  #|   const limit = limitMib === 0 ? Number.MAX_SAFE_INTEGER : limitMib * 1024 * 1024;
+  #|   const overflow = () => new Error(limitMib === 0 ? 'file size exceeds safe integer range' : 'input exceeds ' + limitMib + ' MiB');
+  #|   const src = { size:0 };
   #|   try {
   #|     const a = fs.lstatSync(path, opts);
   #|     if (!a.isFile()) throw Error('expected a regular file, not a symbolic link');
@@ -28,7 +28,19 @@ extern "js" fn open_input(path : String, limit_mib : Int32) -> Input =
   #|     if (a.size > limit) throw overflow();
   #|     src.length = Number(a.size);
   #|     src.bytes = Buffer.allocUnsafe(Math.min(65536, src.length + 1));
-  #|     src.decoder = new TextDecoder('utf-8', {fatal:true});
+  #|     if (limitMib !== 0) src.decoder = new TextDecoder('utf-8', {fatal:true});
+  #|     src.take = () => {
+  #|       const count = fs.readSync(src.fd, src.bytes, 0,
+  #|         Math.min(src.bytes.length, src.length - src.size + 1), null);
+  #|       if (!count) {
+  #|         src.verify();
+  #|         if (src.size !== src.length) throw Error('incomplete input');
+  #|         return null;
+  #|       }
+  #|       src.size += count;
+  #|       if (src.size > src.length) throw Error('input changed during read');
+  #|       return src.bytes.subarray(0,count);
+  #|     };
   #|   } catch (e) { src.error = (e.message || e.code || 'I/O failure'); }
   #|   return src;
   #| }
@@ -39,21 +51,31 @@ extern "js" fn Input::read(self : Input) -> String =
   #|   try {
   #|     if (src.error) return 'E' + src.error;
   #|     if (src.done) return '';
-  #|     const fs = process.getBuiltinModule('node:fs');
-  #|     const count = fs.readSync(src.fd, src.bytes, 0,
-  #|       Math.min(src.bytes.length, src.limit + 1 - src.size), null);
-  #|     if (!count) {
-  #|       src.verify();
-  #|       if (src.size !== src.length) throw Error('incomplete input');
+  #|     const chunk = src.take();
+  #|     if (!chunk) {
   #|       src.done = true;
   #|       const tail = src.decoder.decode();
   #|       return tail ? 'T' + tail : '';
   #|     }
-  #|     src.size += count;
-  #|     if (src.size > src.limit) throw src.overflow();
-  #|     return 'T' + src.decoder.decode(src.bytes.subarray(0,count), {stream:true});
+  #|     return 'T' + src.decoder.decode(chunk, {stream:true});
   #|   } catch (e) { return 'E' + (e.message || e.code || 'I/O failure'); }
   #| }
+
+///|
+// Byte verification includes BOM, line endings and even corrupt UTF-8.
+// Digest the very same open descriptor that was identity-checked.
+extern "js" fn Input::digest(self : Input) -> String =
+  #| src => {
+  #|   try {
+  #|     if (src.error) return 'E' + src.error;
+  #|     const hash = process.getBuiltinModule('node:crypto').createHash('sha256');
+  #|     for (let chunk; (chunk = src.take()) !== null;) hash.update(chunk);
+  #|     return hash.digest('hex');
+  #|   } catch(e) { return 'E' + (e.message || e.code || 'I/O failure'); }
+  #| }
+
+///|
+extern "js" fn Input::byte_count(self : Input) -> Double = "src => src.size"
 
 ///|
 extern "js" fn Input::close(self : Input) -> String =

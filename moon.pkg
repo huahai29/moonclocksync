@@ -1,4 +1,5 @@
 import {
+  "moonbitlang/core/priority_queue",
   "moonbitlang/core/bigint",
   "moonbitlang/core/math",
   "moonbitlang/core/string",

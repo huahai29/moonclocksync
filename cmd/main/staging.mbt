@@ -31,13 +31,38 @@ extern "js" fn begin_stage(path : String, digest : Bool) -> Stage =
   #|     if (!name || name === '.' || name === '..' || path.endsWith('/') ||
   #|         (process.platform === 'win32' && (path.endsWith('\\') || name.includes(':'))))
   #|       throw Error('expected an output filename');
-  #|     if (p.relative(parent, fs.realpathSync.native(p.dirname(path))) !== '')
-  #|       throw Error('output directory must not traverse symbolic links');
+  #|     // Check original components before path.resolve can fold away link/..
+  #|     // On Windows realpath expands 8.3 aliases. An alias must name the same
+  #|     // directory and no individual step may be a symlink or junction.
+  #|     const raw = p.dirname(path);
+  #|     const windows = process.platform === 'win32';
+  #|     const split = windows ? /[\\/]+/ : /\/+/;
+  #|     const root = p.parse(raw).root;
+  #|     const start = p.resolve(root || '.');
+  #|     const drive = p.parse(start).root;
+  #|     const steps = start.slice(drive.length).split(split).concat(raw.slice(root.length).split(split));
+  #|     let cursor = drive;
+  #|     const parents = [];
+  #|     for (const part of steps) {
+  #|       if (!part || part === '.') continue;
+  #|       cursor = p.join(cursor, part);
+  #|       const step = stat(cursor);
+  #|       if (!step.isDirectory() || step.isSymbolicLink())
+  #|         throw Error('output directory must not traverse symbolic links');
+  #|       parents.push([cursor, step]);
+  #|     }
   #|     const original = stat(parent);
-  #|     if (!original.isDirectory()) throw Error('expected a real output directory');
+  #|     const actual = fs.realpathSync.native(raw);
+  #|     if (!original.isDirectory() || !same(original, stat(actual)) ||
+  #|         (p.relative(parent, actual) !== '' &&
+  #|           !(windows && /~[0-9]+(?:[.\\/]|$)/.test(parent))))
+  #|       throw Error('expected a real output directory');
   #|     s.checkParent = () => {
-  #|       const dir = stat(parent);
-  #|       if (!dir.isDirectory() || !same(dir,original)) throw Error('output directory replaced');
+  #|       for (const [entry, identity] of parents) {
+  #|         const dir = stat(entry);
+  #|         if (!dir.isDirectory() || !same(dir,identity)) throw Error('output directory replaced');
+  #|       }
+  #|       if (!same(stat(parent),original)) throw Error('output directory replaced');
   #|     };
   #|     let base = parent;
   #|     if (process.platform !== 'win32') {

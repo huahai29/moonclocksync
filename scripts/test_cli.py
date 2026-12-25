@@ -355,6 +355,48 @@ class CliTest(unittest.TestCase):
         self.assertTrue(out.exists())
         self.run_cli(*cmd, status=2)
 
+    def test_network_delay_limits_and_offline_html(self):
+        inputs = ROOT / "examples" / "network-marks.csv"
+        requests = ROOT / "examples" / "network-queries.csv"
+        opts = ["--max-rate-ppm", "50", "--anchor-error-ms", "0.05"]
+        normal = self.json_cli("network", inputs, requests, *opts)
+        self.assertEqual(normal["status"], "passed")
+        self.assertEqual(normal["observations"], 8)
+        self.assertAlmostEqual(normal["delays"][0]["lower_ms"], 5.6997, places=10)
+        faults = ROOT / "examples" / "network-faults.csv"
+        blocked = json.loads(self.run_cli("network", *opts, inputs, faults, status=3).stdout)
+        self.assertEqual([d["status"] for d in blocked["delays"]],
+                         ["passed", "insufficient", "exceeded", "passed"])
+        page = self.run_cli("network", inputs, faults, *opts, "--html", status=3).stdout
+        self.assertIn("证据不足", page)
+        self.assertIn("超限", page)
+        self.assertIn("default-src", page)
+        self.assertEqual(page.count("<details "), 4)
+        for args in [[], opts + ["--min-shared", "3"], opts + ["--html", "--html"],
+                     opts + ["--extrapolate-s", "1"], opts + ["--receipt"]]:
+            self.run_cli("network", inputs, requests, *args, status=2)
+        self.run_cli("verify", REFERENCE, DEVICE, "--html", status=2)
+
+    def test_network_disconnection_conflict_and_escaped_ids(self):
+        header = ["clock", "pulse_id", "device_time_s"]
+        qh = ["id", "from_clock", "from_s", "to_clock", "to_s", "min_ms", "max_ms"]
+        markup = "</summary><script>alert(1)</script>"
+        req = self.emit("requests.csv", qh, [[markup, "A", 0, "B", 0, -1, 1]])
+        sub = ["network", "--max-rate-ppm", "0"]
+        split = self.emit("split.csv", header, [["A", "a", 0], ["B", "b", 0]])
+        result = json.loads(self.run_cli(*sub, split, req, status=4).stdout)
+        self.assertEqual(result["delays"][0]["reason"], "disconnected")
+        html = self.run_cli(*sub, split, req, "--html", status=4).stdout
+        self.assertNotIn("<script>", html)
+        self.assertIn("&lt;script&gt;", html)
+        conflict = self.emit("conflict.csv", header, [
+            ["A", "a", 0], ["B", "a", 0], ["A", "b", 1], ["B", "b", 2]])
+        bad = json.loads(self.run_cli(*sub, conflict, req, status=4).stdout)
+        self.assertEqual(bad["reason"], "inconsistent_clocks")
+        self.assertEqual(bad["delays"], [])
+        self.assertEqual(bad["conflict_cycle"][0], bad["conflict_cycle"][-1])
+        self.assertIn("冲突回路", self.run_cli(*sub, conflict, req, "--html", status=4).stdout)
+
     def test_version_and_invalid_options(self):
         version = self.run_cli("--version").stdout.strip()
         module = (ROOT / "moon.mod").read_text(encoding="utf-8")
@@ -387,6 +429,123 @@ class CliTest(unittest.TestCase):
         self.assertIn(receipt["directory_sync"], ["synced", "unsupported"])
         if os.name == "nt":
             self.assertEqual(receipt["directory_sync"], "unsupported")
+
+    def test_verify_receipt_checks_exact_bytes_without_rewriting(self):
+        out = self.work / "output.csv"
+        saved = self.work / "receipt.json"
+        original = self.json_cli("align", "--receipt", REFERENCE, DEVICE, out)
+        saved.write_text(json.dumps(original), encoding="utf-8")
+        payload = out.read_bytes()
+        args = ["verify-receipt", saved, out]
+        report = self.json_cli(*args)
+        self.assertTrue(report["passed"] and report["bytes_match"] and report["sha256_match"])
+        self.assertEqual(report["expected"], report["actual"])
+        self.assertEqual(report["actual"]["sha256"], hashlib.sha256(payload).hexdigest())
+        self.assertEqual(report["actual"]["bytes"], len(payload))
+        for damaged in [b"!" + payload[1:], payload[:-1], b"", payload + b"\xff\x00"]:
+            out.write_bytes(damaged)
+            rejected = self.json_cli(*args, status=3)
+            self.assertFalse(rejected["passed"])
+            self.assertEqual(rejected["bytes_match"], len(damaged) == len(payload))
+            self.assertFalse(rejected["sha256_match"])
+            self.assertEqual(rejected["actual"]["sha256"], hashlib.sha256(damaged).hexdigest())
+            self.assertEqual(out.read_bytes(), damaged)
+        self.assertEqual(json.loads(saved.read_text(encoding="utf-8")), original)
+        self.assertEqual(self.json_cli("inspect-staging", self.work)["entries"], [])
+
+    def test_verify_receipt_validates_report_before_reading_timeline(self):
+        out = self.work / "output.csv"
+        saved = self.work / "report.json"
+        receipt = self.json_cli("align", "--receipt", REFERENCE, DEVICE, out)["receipt"]
+        invalid = ["{}", '{"receipt":{}}', '{"receipt":null}', '{"receipt":{},"receipt":{}}']
+        for field, bad in [
+            ("bytes", True), ("bytes", str(receipt["bytes"])), ("bytes", 0),
+            ("bytes", -1), ("bytes", 1.1), ("bytes", 9007199254740993),
+            ("sha256", "f" * 63), ("sha256", "g" * 64), ("sha256", None),
+        ]:
+            invalid.append(json.dumps({"receipt": {**receipt, field: bad}}))
+        valid = json.dumps({"receipt": receipt})
+        key = '"bytes": ' + str(receipt["bytes"])
+        invalid.extend([valid.replace(key, key + ".000000000000001"), valid.replace(key, key + "," + key)])
+        for text in invalid:
+            saved.write_text(text, encoding="utf-8")
+            rejected = self.run_cli("verify-receipt", saved, self.work / "missing.csv", status=2)
+            self.assertEqual(rejected.stdout, "")
+            self.assertNotIn("ENOENT", rejected.stderr)
+        saved.write_text(valid, encoding="utf-8")
+        self.run_cli("verify-receipt", saved, self.work / "absent.csv", status=2)
+        self.run_cli("verify-receipt", saved, self.work, status=2)
+        self.run_cli("verify-receipt", saved, out, "--receipt", status=2)
+
+    def test_verify_receipt_large_file_and_changed_input(self):
+        out = self.work / "large.csv"
+        saved = self.work / "report.json"
+        report = self.json_cli("align", REFERENCE, DEVICE, out, "--receipt")
+        digest = hashlib.sha256()
+        block = b"21,device,0,,x\n" * 4500
+        with out.open("wb") as file:
+            for _ in range(130):
+                file.write(block)
+                digest.update(block)
+        self.assertGreater(out.stat().st_size, 8 * 1024 * 1024)
+        report["receipt"].update(bytes=out.stat().st_size, sha256=digest.hexdigest().upper())
+        saved.write_text(json.dumps(report), encoding="utf-8")
+        env = self.preload("""
+const fs = require('node:fs'), read = fs.readSync;
+fs.readSync = (fd, buf, start, n, pos) => {
+  if (n > 65536) throw Error('unbounded read');
+  return read(fd, buf, start, Math.min(n, 10033), pos);
+};
+""")
+        args = ["verify-receipt", saved, out]
+        self.assertTrue(self.json_cli(*args, env=env)["passed"])
+        env = self.preload("""
+const fs = require('node:fs'), read = fs.readSync;
+let changed = false;
+fs.readSync = (fd, buf, start, n, pos) => {
+  const count = read(fd, buf, start, n, pos);
+  if (!changed && n === 65536 && count === 65536) {
+    changed = true;
+    fs.appendFileSync(process.env.CLOCK_TIMELINE, '!');
+  }
+  return count;
+};
+""")
+        err = self.run_cli(*args, status=2, env={**env, "CLOCK_TIMELINE": str(out)})
+        self.assertIn("changed", err.stderr)
+        self.assertEqual(err.stdout, "")
+
+    @unittest.skipUnless(os.name == "nt", "Windows short paths")
+    def test_delivery_windows_short_directory_name(self):
+        import ctypes
+        directory = self.work / "Long directory for short name resolution"
+        directory.mkdir()
+        buf = ctypes.create_unicode_buffer(32768)
+        n = ctypes.windll.kernel32.GetShortPathNameW(str(directory), buf, len(buf))
+        if not 0 < n < len(buf) or Path(buf.value) == directory:
+            self.skipTest("8.3 aliases unavailable on this volume")
+        target = Path(buf.value) / "new.csv"
+        report = self.json_cli("align", "--receipt", REFERENCE, DEVICE, target)
+        self.check_receipt(report, directory / "new.csv", "hard_link")
+        self.run_cli("align", REFERENCE, DEVICE, target, "--portable-output", status=2)
+
+    def test_delivery_rejects_nested_directory_links_even_before_dotdot(self):
+        real = self.work / "real"
+        sub = real / "nested"
+        sub.mkdir(parents=True)
+        link = self.work / "link"
+        if os.name == "nt":
+            subprocess.run(["node", "-e", "require('node:fs').symlinkSync(...process.argv.slice(1), 'junction')",
+                            str(real), str(link)], check=True)
+        else:
+            link.symlink_to(real, target_is_directory=True)
+        for path in [link / "nested" / "out.csv", link / ".." / "out.csv"]:
+            self.run_cli("align", REFERENCE, DEVICE, path, "--portable-output", status=2)
+        self.assertFalse((sub / "out.csv").exists())
+        self.assertFalse((self.work / "out.csv").exists())
+        allowed = sub / ".." / "out.csv"
+        self.run_cli("align", REFERENCE, DEVICE, allowed)
+        self.assertTrue((real / "out.csv").is_file())
 
     def test_delivery_receipt_and_utf8_chunks(self):
         base = self.work / "timeline.csv"

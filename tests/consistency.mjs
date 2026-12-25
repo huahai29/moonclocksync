@@ -267,7 +267,7 @@ function collect() {
       },
     });
 
-    // 7–12. A lossy marker grid, one shared evidence set, a 4 ms offset error, an ambiguous
+    // 7–13. A lossy marker grid, one shared evidence set, a 4 ms offset error, an ambiguous
     // pairing search and two sessions reusing the same device times.
     function record(name, raw, metrics, csvPath) {
       const value = JSON.parse(raw);
@@ -303,6 +303,9 @@ function collect() {
     record('examples-probe', runCli('probe-edges', 'examples/edge-reference.csv',
       'examples/edge-device.csv', '--max-rate-ppm', '50', '--anchor-error-ms', '5'),
       v => ({ feasible_count: v.feasible_count, maximum_count: v.maximum_count }));
+    record('examples-network', runCli('network', 'examples/network-marks.csv',
+      'examples/network-queries.csv', '--max-rate-ppm', '50', '--anchor-error-ms', '0.05'),
+      v => ({ clocks: v.clocks, low: v.delays[0].lower_ms, high: v.delays[0].upper_ms }));
     const sessionOut = join(work, 'session-timeline.csv');
     record('examples-sessions', runCli('align-sessions', 'examples/session-reference.csv',
       'examples/session-device.csv', sessionOut), v => ({ sessions: v.sessions.length }), sessionOut);

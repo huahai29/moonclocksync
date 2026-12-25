@@ -40,7 +40,13 @@ fn convert(
 
 `read_log_chunks`、`read_edge_log_chunks`、`read_pulse_anchors_chunks` 和 `read_session_log_chunks` 接收返回 `String?` 的回调。可抛出 `ClockError`。调用方按 Unicode 字符边界提供解码后的文本，`Some("")` 表示空块，`None` 表示文件结束。允许在引号、转义引号和 CRLF 中间分块。多个块共享同一组行数、列数和总长度限制。
 
-`timeline_chunks` 在返回前完成校验和排序。之后逐次取出包含完整记录的字符串，直接拼接即可，不要再加换行。迭代器只能消费一次。`align_session_chunks` 返回报告与可选迭代器，严格验收未通过时结果为 `None`。详见[可运行的分块与批量示例](../examples/stream/main.mbt)。
+`timeline_chunks` 在返回前完成校验并确定输出顺序。单会话有序或严格倒序时直接归并，其他输入先排索引，多会话保留完整排序。之后逐次取出包含完整记录的字符串，直接拼接即可，不要再加换行。迭代器只能消费一次。`align_session_chunks` 返回报告与可选迭代器，严格验收未通过时结果为 `None`。详见[可运行的分块与批量示例](../examples/stream/main.mbt)。
+
+## 判断跨设备响应时间
+
+使用 `ClockMark` 描述各设备看到的同步脉冲。每个 `DelayQuery` 给出起止读数和允许区间。调用 `bound_delays(marks[:], queries[:], 50, anchor_error_ms=0.05)`，或将两份 CSV 传给 `bound_delays_csv`。先看 `NetworkReport.status` 与 `reason`。存在矛盾时检查 `conflict_cycle`，其他情况可逐项读取 `delays`。`lower_path`、`upper_path` 均索引同一份 `nodes`。
+
+[内存构造示例](../examples/network/main.mbt)演示两组脉冲如何连接三台设备。接口需要 0.12.0 或更新版本。详细输入上限、单位和可行性假设见[跨设备延迟](跨设备延迟.md)。
 
 ## 计算路径
 

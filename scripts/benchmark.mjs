@@ -11,8 +11,8 @@ import { parseArgs } from 'node:util';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const suite = ['tests/benchmark/main.mbt', 'tests/benchmark/moon.pkg'];
-const tasks = ['calibrate', 'audit', 'edges', 'csv'];
-const sizes = { quick: [1000, 512, 2048, 2048], full: [16000, 16000, 100000, 100000] };
+const tasks = ['calibrate', 'audit', 'edges', 'csv', 'timeline'];
+const sizes = { quick: [1000, 512, 2048, 2048, 4096], full: [16000, 16000, 100000, 100000, 200000] };
 const samples = { quick: 1, full: 5 };
 const sha = text => createHash('sha256').update(text).digest('hex');
 const digest = /^[0-9a-f]{64}$/;

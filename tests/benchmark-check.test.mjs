@@ -8,18 +8,18 @@ function report() {
   }
   return {
     schema: 1,
-    generator: { name: 'MoonClockSync', version: '0.10.1', source_digest: 'sha256:' + 'a'.repeat(64) },
+    generator: { name: 'MoonClockSync', version: '0.11.0', source_digest: 'sha256:' + 'a'.repeat(64) },
     environment: {
       mode: 'full', suite: '1'.repeat(64), options: '0'.repeat(64), platform: 'test',
       kernel: 'kernel', arch: 'test', cpu: 'test', cores: 1, node: 'v22', moonc: 'v1.0',
     },
-    cases: { calibrate: row(16000, 15999), audit: row(16000, 16000), edges: row(100000, 99999), csv: row(100000, 100000) },
+    cases: { calibrate: row(16000, 15999), audit: row(16000, 16000), edges: row(100000, 99999), csv: row(100000, 100000), timeline: row(200000, 200000) },
   };
 }
 
 test('one slow start or high peak cannot trigger a regression, sustained changes can', () => {
   const current = report();
-  current.generator.version = '0.11.0';
+  current.generator.version = '0.12.0';
   current.cases.audit.maxRSS_KiB[2] *= 2;
   current.cases.csv.ms.fill(135);
   assert.deepEqual(regressions(current, report()), []);
@@ -48,6 +48,8 @@ test('reject stale or malformed reports, partial work and mismatched environment
     r => { r.environment.node = 'v23'; },
     r => { r.environment.cores = 2; },
     r => { delete r.cases.csv; },
+    r => { delete r.cases.timeline; },
+    r => { r.cases.timeline.checked--; },
     r => { r.cases.edges.checked--; },
     r => { r.cases.audit.ms.pop(); },
     r => { r.cases.audit.ms[2] = NaN; },
@@ -60,6 +62,13 @@ test('reject stale or malformed reports, partial work and mismatched environment
     assert.throws(() => regressions(other, report()));
     assert.throws(() => regressions(report(), other));
   }
+});
+
+test('ordered merge detects both time and memory regressions independently of CSV sorting', () => {
+  const next = report();
+  next.cases.timeline.ms.fill(200);
+  next.cases.timeline.maxRSS_KiB.fill(192 * 1024);
+  assert.deepEqual(regressions(next, report()), ['timeline time', 'timeline RSS']);
 });
 
 test('empty saved data never disables the requested comparison', () => {

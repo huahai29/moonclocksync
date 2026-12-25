@@ -104,7 +104,33 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
     return
   }
   let options = parse_options(command, args[1:])
+  if command == "network" {
+    guard options.paths is [marks, queries] &&
+      options.probe is Some(policy) &&
+      policy.max_rate_ppm is Some(ppm) else {
+      raise @clock.InvalidInput(
+        "network", "Expected MARKS.csv QUERIES.csv --max-rate-ppm P",
+      )
+    }
+    let result = @clock.bound_delays_csv(
+      read_text(marks),
+      read_text(queries),
+      ppm,
+      anchor_error_ms=policy.anchor_error_ms,
+    )
+    ignore(gate_passed(result.status))
+    print_report(
+      if options.html {
+        network_html(result)
+      } else {
+        with_generator(Json(result)).stringify(indent=2)
+      },
+      false,
+    )
+    return
+  }
   let report : Json = match (command, options.paths) {
+    ("verify-receipt", [saved, timeline]) => verify_receipt(saved, timeline)
     ("inspect-staging", [directory]) => inspect_staging(directory)
     ("align", [reference, device, output]) =>
       align(load(reference), load(device), output, options)

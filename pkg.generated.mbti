@@ -17,6 +17,10 @@ pub fn audit_model(ClockModel, Array[Event], Array[Event], AuditPolicy, training
 
 pub fn audit_sessions(Map[String, AuditSource], SessionLog, SessionLog, AuditPolicy, events? : SessionLog, training? : (SessionLog, SessionLog)) -> SessionAudit raise ClockError
 
+pub fn bound_delays(ArrayView[ClockMark], ArrayView[DelayQuery], Double, anchor_error_ms? : Double) -> NetworkReport raise ClockError
+
+pub fn bound_delays_csv(String, String, Double, anchor_error_ms? : Double) -> NetworkReport raise ClockError
+
 pub fn calibrate(Array[Event], Array[Event]) -> Calibration raise ClockError
 
 pub fn calibrate_auto(Array[Event], Array[Event]) -> Calibration raise ClockError
@@ -231,6 +235,12 @@ pub struct ClockContinuity {
 }
 pub fn ClockContinuity::to_json(Self) -> @json.Json
 
+pub(all) struct ClockMark {
+  clock : String
+  pulse_id : String
+  time_s : Double
+}
+
 #derive(@json.ToJson)
 pub struct ClockModel {
   device_origin_s : Double
@@ -254,6 +264,30 @@ pub struct CorrectionKnot {
   correction_s : Double
 }
 pub fn CorrectionKnot::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct DelayBound {
+  query : DelayQuery
+  status : AuditStatus
+  reason : String
+  lower_ms : Double?
+  upper_ms : Double?
+  lower_path : Array[Int32]
+  upper_path : Array[Int32]
+}
+pub fn DelayBound::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub(all) struct DelayQuery {
+  id : String
+  from_clock : String
+  from_s : Double
+  to_clock : String
+  to_s : Double
+  min_ms : Double
+  max_ms : Double
+}
+pub fn DelayQuery::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
 pub struct EdgeInterval {
@@ -462,6 +496,27 @@ pub struct ModelSelection {
   validation : Verification?
 }
 pub fn ModelSelection::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct NetworkNode {
+  clock : String?
+  time_s : Double?
+  pulse_id : String?
+}
+
+#derive(@json.ToJson)
+pub struct NetworkReport {
+  status : AuditStatus
+  reason : String
+  max_rate_ppm : Double
+  anchor_error_ms : Double
+  clocks : Int32
+  observations : Int32
+  nodes : Array[NetworkNode]
+  delays : Array[DelayBound]
+  conflict_cycle : Array[Int32]
+}
+pub fn NetworkReport::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
 pub struct PairingSearch {

@@ -116,22 +116,81 @@ fn pair_logs(
 }
 
 ///|
+fn median_pair(a : Double, b : Double) -> Double {
+  // Halving first can lose subnormal ticks. If the sum overflows, both
+  // inputs are large enough to halve exactly.
+  let total = a + b
+  if total.is_finite() {
+    total * 0.5
+  } else {
+    a * 0.5 + b * 0.5
+  }
+}
+
+///|
 fn median_in_place(values : Array[Double]) -> Double {
   values.sort()
   let middle = values.length() / 2
   if values.length() % 2 == 0 {
-    let a = values[middle - 1]
-    let b = values[middle]
-    // Halving first would round the smallest subnormal ticks to zero.
-    let total = a + b
-    if total.is_finite() {
-      total * 0.5
-    } else {
-      a * 0.5 + b * 0.5
-    }
+    median_pair(values[middle - 1], values[middle])
   } else {
     values[middle]
   }
+}
+
+///|
+// Used only for ordered clocks whose floating-point moments underflow,
+// overflow, or erase their centroids across zero. Integer moments have
+// a common 2^bits tick scale. Strict ordering implies positive variance
+// and covariance, even when the squared span is not a finite Double.
+fn exact_linear_fit(
+  pairs : Array[Pair],
+) -> (Double, Double, Double) raise ClockError {
+  let mut bits = 0
+  for p in pairs {
+    bits = bits.max(pair_precision(p))
+  }
+  let mut sx = 0N
+  let mut sy = 0N
+  let mut xx = 0N
+  let mut xy = 0N
+  for p in pairs {
+    let x = ticks(p.device_s, bits)
+    let y = ticks(p.reference_s, bits)
+    sx += x
+    sy += y
+    xx += x * x
+    xy += x * y
+  }
+  let n = @bigint.BigInt::from_int(pairs.length())
+  let rate = nearest_ratio(n * xy - sx * sy, n * xx - sx * sx)
+  guard rate > 0.0 && rate.is_finite() else {
+    raise CalibrationError(
+      "Shared pulses cannot determine a finite, positive clock rate",
+    )
+  }
+  // A rounded mean can have more fractional bits than any sample.
+  // Incorporate its exact displacement at the stored rate before rounding y.
+  let device = nearest_ratio(sx, n << bits)
+  let extra = (clock_precision(device) - bits).max(0)
+  let k = clock_precision(rate)
+  let delta = n * ticks(device, bits + extra) - (sx << extra)
+  let reference = nearest_ratio(
+    (sy << (extra + k)) + delta * ticks(rate, k),
+    n << (bits + extra + k),
+  )
+  (device, reference, rate)
+}
+
+///|
+fn clocks_in_order(pairs : Array[Pair]) -> Bool {
+  for i in 1..<pairs.length() {
+    if pairs[i - 1].device_s >= pairs[i].device_s ||
+      pairs[i - 1].reference_s >= pairs[i].reference_s {
+      return false
+    }
+  }
+  true
 }
 
 ///|
@@ -164,9 +223,19 @@ fn linear_fit(pairs : Array[Pair]) -> ClockModel raise ClockError {
   let corrected_mean = y_mean +
     (device_origin_s - first.device_s - x_mean) * rate
   let reference_origin_s = first.reference_s + corrected_mean
-  guard xx > 0.0 &&
-    xx.is_finite() &&
-    rate > 0.0 &&
+  let unstable = !xx.is_finite() ||
+    !xy.is_finite() ||
+    xx < 2.2250738585072014e-308 ||
+    xy.abs() < 2.2250738585072014e-308 ||
+    device_origin_s.abs() < first.device_s.abs() / 64.0 ||
+    reference_origin_s.abs() < first.reference_s.abs() / 64.0
+  let (device_origin_s, reference_origin_s, rate) = if unstable &&
+    clocks_in_order(pairs) {
+    exact_linear_fit(pairs)
+  } else {
+    (device_origin_s, reference_origin_s, rate)
+  }
+  guard rate > 0.0 &&
     rate.is_finite() &&
     device_origin_s.is_finite() &&
     reference_origin_s.is_finite() else {
@@ -199,11 +268,8 @@ fn fit_screened(
 ) -> ScreenedFit raise ClockError {
   let (inliers, rejected_ids, cutoff_ms) = screen_pairs(pairs, options)
   let linear = linear_fit(inliers)
-  for i in 1..<inliers.length() {
-    guard inliers[i - 1].device_s < inliers[i].device_s &&
-      inliers[i - 1].reference_s < inliers[i].reference_s else {
-      raise CalibrationError("Pulse order differs between device clocks")
-    }
+  guard clocks_in_order(inliers) else {
+    raise CalibrationError("Pulse order differs between device clocks")
   }
   { inliers, linear, rejected_ids, cutoff_ms, }
 }

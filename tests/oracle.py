@@ -721,9 +721,48 @@ def verify_offset_precision(work: Path) -> None:
                 assert result["interleaved"]["offset_only"]["max_ms"] == 1000
 
 
+def verify_extreme_fits_and_relay(work: Path) -> None:
+    """Recompute a fitted centroid and unique relay paths using exact binary64 inputs."""
+    header = ["pulse_id", "device_time_s"]
+    for i, (xs, ys) in enumerate([
+        ([-1e18, 0, 1e18], [-1e18, 1, 1e18]),
+        ([0, 1e170, 2e170], [0, 1e170, 2e170]),
+        ([0, 1e-180, 2e-180], [0, 1e-180, 2e-180]),
+    ]):
+        d = write_csv(work / "wide-d.csv", header, list(enumerate(xs)))
+        r = write_csv(work / "wide-r.csv", header, list(enumerate(ys)))
+        m = json.loads(run_cli("align", r, d, work / f"wide-{i}.csv"))["model"]
+        x0, y0, slope = exact_ols([(str(k), Fraction(x), Fraction(y))
+                                   for k, (x, y) in enumerate(zip(xs, ys, strict=True))])
+        assert m["device_origin_s"] == float(x0)
+        assert m["reference_origin_s"] == float(y0)
+        assert m["rate"] == float(slope)
+
+    # The unique A -> C -> B path encounters four independent timestamp errors.
+    marks = write_csv(work / "marks.csv", ["clock", "pulse_id", "device_time_s"],
+                      [("A", "x", 1e18), ("C", "x", 9), ("C", "y", 10), ("B", "y", -1e18)])
+    requests = []
+    cases = []
+    for i in range(-32, 33):
+        a, b = 1e18 + 128 * i, -1e18 - 128 * i
+        requests.append((str(i), "A", a, "B", b, -1e9, 1e9))
+        legs = [Fraction(1e18) - Fraction(a), Fraction(1), Fraction(b) - Fraction(-1e18)]
+        width = sum(map(abs, legs)) * Fraction(36.125) / 1000 + 4 * Fraction(0.05)
+        cases.append((1000 * sum(legs) - width, 1000 * sum(legs) + width))
+    queries = write_csv(work / "queries.csv", ["id", "from_clock", "from_s", "to_clock",
+                                               "to_s", "min_ms", "max_ms"], requests)
+    answer = json.loads(run_cli("network", marks, queries, "--max-rate-ppm", "36.125",
+                                "--anchor-error-ms", "0.05"))
+    for (lo, hi), delay in zip(cases, answer["delays"], strict=True):
+        low, high = delay["lower_ms"], delay["upper_ms"]
+        assert Fraction(low) <= lo < Fraction(math.nextafter(low, math.inf))
+        assert Fraction(math.nextafter(high, -math.inf)) < hi <= Fraction(high)
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="moonclocksync-oracle-") as temp_dir:
         work = Path(temp_dir).resolve()  # Expand Windows 8.3 aliases before invoking the CLI.
+        verify_extreme_fits_and_relay(work)
         verify_offset_precision(work)
         verify_numeric_boundaries(work)
         verify_edge_boundaries(work)
@@ -740,7 +779,7 @@ def main() -> None:
         verify_saved_comparison(work)
         verify_phase_and_search(work)
         verify_sessions_and_continuity(work)
-    print("Oracle checks passed: exact offset ranking, binary64 limits, cancellation, edge boundaries, examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, marker grids, cyclic drift, saved-model differences, phase search, sessions and continuity.")
+    print("Oracle checks passed: extreme OLS, 65 exact relay intervals, exact offset ranking, binary64 limits, cancellation, edge boundaries, examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, marker grids, cyclic drift, saved-model differences, phase search, sessions and continuity.")
 
 
 if __name__ == "__main__":

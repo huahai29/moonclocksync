@@ -2,11 +2,23 @@
 
 [![CI](https://github.com/huahai29/moonclocksync/actions/workflows/ci.yml/badge.svg)](https://github.com/huahai29/moonclocksync/actions/workflows/ci.yml)
 
-MoonClockSync 可以在采集前规划同步标记，在采集后离线对齐两台设备的日志，逐条判断事件能否达到指定精度。以控制器日志为基准，把另一台设备的时间戳映射到同一条时间轴，就能对照查看控制命令和实测响应。
+MoonClockSync 用同步脉冲对齐设备日志，逐条判断事件的时间精度。采集前可以规划最少需要多少标记。采集后可以拟合时钟、对照独立标记验收，也可以在多台设备之间直接求出响应延迟的上下界。
 
 时钟校准、同步脉冲匹配、CSV 处理和误差验证均由 MoonBit 实现。命令行工具使用 JavaScript 编译目标，并通过 Node.js 读写文件。工具可离线运行，无需安装第三方依赖包。
 
-[API 指南](docs/API指南.md) · [接口契约与阈值](docs/接口契约.md) · [CLI 安全交付](docs/CLI安全交付.md) · [性能基准](docs/性能基准.md) · [0.11.0 验收](docs/0.11.0验收.md) · [验证记录](docs/验证记录.md) · [更新记录](CHANGELOG.md) · [路线图](ROADMAP.md) · [贡献指南](CONTRIBUTING.md)
+[API 指南](docs/API指南.md) · [接口契约与阈值](docs/接口契约.md) · [CLI 安全交付](docs/CLI安全交付.md) · [性能基准](docs/性能基准.md) · [0.12.0 验收](docs/0.12.0验收.md) · [验证记录](docs/验证记录.md) · [更新记录](CHANGELOG.md) · [路线图](ROADMAP.md) · [贡献指南](CONTRIBUTING.md)
+
+## 三台设备间的延迟能否达标
+
+控制器和相机都连到采集器，彼此没有共同的同步信号。下面的例子从两组不同的标记推导触发到曝光的延迟。进入源码根目录运行，依赖为 MoonBit SDK 和 Node.js 22.3 以上版本。
+
+```sh
+moon run --target js cmd/main -- network examples/network-marks.csv examples/network-queries.csv --max-rate-ppm 50 --anchor-error-ms 0.05 --html > delays.html
+```
+
+用浏览器打开 `delays.html`。在每台时钟速率偏差不超过 50 ppm、每条标记读数误差不超过 0.05 ms 的假设下，第一条响应约为 **5.6997 至 6.3003 ms**，满足 0 至 10 ms 要求。展开行可查看正反向约束路径。去掉 `--html > delays.html` 可直接读取 JSON。请使用新的输出文件名，Shell 重定向会覆盖同名文件。
+
+[跨设备延迟、冲突诊断与退出码](docs/跨设备延迟.md) · [双探头真实回放](docs/多时钟回放.md) · [两台设备对齐](#快速开始)
 
 ## 在 MoonBit 项目中使用
 
@@ -44,11 +56,11 @@ fn main {
 
 `calibrate` 用共有脉冲估计时差和速率。`model.apply` 映射到参考时间，`model.invert` 反查设备时间。若要判断换算结果能否达到指定精度，请用独立脉冲进行[严格验收](#严格验收)。
 
-`moon add` 将核心库加入项目。下文的 CLI、数据回放和测试命令在 [GitHub 源码仓库](https://github.com/huahai29/moonclocksync) 根目录中运行，CLI 还需要 Node.js 22.3 或更高版本。
+`moon add` 安装 Mooncakes 已发布的核心库。`bound_delays` 等跨设备接口需要 0.12.0 或更高版本，若已发布版本较早，可在当前源码中运行 `moon run --target native examples/network`。下文的 CLI、数据回放和测试命令在 [GitHub 源码仓库](https://github.com/huahai29/moonclocksync) 根目录中运行，CLI 还需要 Node.js 22.3 或更高版本。
 
 ### 批量换算和分块读写
 
-0.11.0 起可以使用 `model.apply_many`、`model.invert_many` 批量换算时间戳，也可以用 `read_log_chunks` 逐块读入日志，再遍历 `timeline_chunks` 输出完整记录。`moon add` 获取已发布版本。若安装的版本较早，可在本仓库运行以下示例。
+0.11.0 起可以使用 `model.apply_many`、`model.invert_many` 批量换算时间戳，也可以用 `read_log_chunks` 逐块读入日志，再遍历 `timeline_chunks` 输出完整记录。有序单会话时间轴可线性归并，严格倒序时按相反方向遍历。`moon add` 获取已发布版本。若安装的版本较早，可在本仓库运行以下示例。
 
 ```sh
 moon run --target native examples/stream
@@ -138,6 +150,7 @@ moon run --target js cmd/main -- probe-edges examples/edge-reference.csv example
 | 解析与导出 | CSV 状态机、设备日志读写、时间轴排序导出 | `csv.mbt`、`log.mbt`、`timeline.mbt` |
 | 线性与筛选 | 居中 OLS、局部漂移 MAD 筛选、覆盖诊断 | `calibration.mbt`、`screening.mbt`、`screening_trend.mbt`、`coverage.mbt` |
 | 分段与选型 | 等时窗口中位数节点、模型校验/反演、自动选型、四组留出验证 | `piecewise.mbt`、`model.mbt`、`conversion.mbt`、`automatic.mbt`、`verification.mbt`、`extrapolation.mbt` |
+| 跨设备延迟 | 联合约束、最紧上下界、冲突回路与输入校验 | `network.mbt`、`network_graph.mbt`、`network_csv.mbt` |
 | 模型验收 | 用新脉冲检查已有模型，定位误差最大的脉冲和超限数量 | `model_check.mbt` |
 | 严格验收 | 证据覆盖、重用检查、时基中断和相邻周期错位提示 | `audit.mbt`、`continuity.mbt`、`phase.mbt` |
 | 逐事件判定 | 约束传播、最坏误差、精确整数比较 | `event_bounds.mbt`、`exact_clock.mbt` |
@@ -145,7 +158,7 @@ moon run --target js cmd/main -- probe-edges examples/edge-reference.csv example
 | 多时段与小规模搜索 | 按会话校准与穷举配对 | `sessions.mbt`、`pairing_search.mbt` |
 | 无编号配对 | 脉冲沿日志解析、区间滑窗配对、迭代细化与有界外推 | `edge_log.mbt`、`edge_matching.mbt`、`edge_bounds.mbt`、`edge_sweep.mbt`、`edge_extrapolation.mbt` |
 | 配置与版本 | 校准选项解析/校验、单一版本与源码指纹 | `options.mbt`、`version.mbt` |
-| 宿主与示例 | Node.js CLI 入口、纯 MoonBit 库示例 | `cmd/main/`、`examples/library/`、`examples/audit/`、`examples/stream/` |
+| 宿主与示例 | Node.js CLI 入口、纯 MoonBit 库示例 | `cmd/main/`、`examples/library/`、`examples/audit/`、`examples/stream/`、`examples/network/` |
 
 ## 快速开始
 
@@ -169,6 +182,12 @@ moon run --target js cmd/main -- inspect-staging .
 ```
 
 CLI 要求输入为常规文件，拒绝直接传入符号链接。输出目录应由调用方控制。若报告输出遇到断管，退出码为 2，已生成的 CSV 可能仍然存在。
+
+接收方可用带回执的 JSON 报告核对文件是否完整。两项都匹配时退出 0，字节数或 SHA-256 不一致时退出 3，输入无效时退出 2。回执不能证明发送者身份。
+
+```sh
+moon run --target js cmd/main -- verify-receipt report.json delivered.csv
+```
 
 ### 用另一组脉冲验收已保存的模型
 
@@ -268,6 +287,8 @@ moon test --target native -p huahai29/moonclocksync
 moon run examples/library --target wasm-gc
 moon run examples/audit --target wasm-gc
 moon run examples/stream --target native
+moon run examples/network --target native
+moon run --target wasm-gc tests/network_reference
 moon run --target wasm-gc tests/acceptance
 moon run --target wasm-gc tests/reference
 python tests/package_smoke.py

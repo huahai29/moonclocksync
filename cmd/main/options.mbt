@@ -16,7 +16,9 @@ let usage : String =
   #|  explain MODEL.json CHECK_REF.csv CHECK_DEV.csv --event N --max-error-ms NUMBER [--independent]
   #|  diff OLD.json NEW.json CHECK_REF.csv CHECK_DEV.csv --max-error-ms NUMBER [--independent]
   #|  audit, explain and diff accept --training REF.csv DEV.csv, --events DEVICE.csv and --session ID.
+  #|  network MARKS.csv QUERIES.csv --max-rate-ppm P [--anchor-error-ms J] [--html]
   #|  inspect-staging DIRECTORY
+  #|  verify-receipt REPORT.json TIMELINE.csv
   #|  --version
   #|Strict: --strict --max-error-ms NUMBER [--evidence REFERENCE.csv DEVICE.csv | --independent]
   #|  --min-shared N, --min-coverage FRACTION, --min-span-s SECONDS, --max-gap-s SECONDS, --anchor-error-ms NUMBER
@@ -30,6 +32,7 @@ priv struct CommandOptions {
   edge : @clock.EdgeMatchingOptions
   max_error_ms : Double?
   portable_output : Bool
+  html : Bool
   receipt : Bool
   mut published : Bool
   strict : @clock.AuditPolicy?
@@ -103,7 +106,9 @@ fn parse_options(
   let accepts_audit = accepts_output ||
     command == "check-model" ||
     inspect_saved
-  let probe = command == "probe-edges"
+  let network = command == "network"
+  let mut html = false
+  let probe = command == "probe-edges" || network
   let mut options = true
   let mut i = 0
   while i < args.length() {
@@ -129,6 +134,7 @@ fn parse_options(
     match arg {
       "--auto" if accepts_mode => mode = Auto
       "--piecewise" if accepts_mode => mode = Piecewise
+      "--html" if network => html = true
       "--receipt" if accepts_output => receipt = true
       "--portable-output" if accepts_output => portable_output = true
       "--refine" if accepts_edge => edge = { ..edge, refine: true, }
@@ -187,7 +193,10 @@ fn parse_options(
       | "--min-span-s"
       | "--max-gap-s"
       | "--anchor-error-ms" if accepts_audit ||
-        (probe && (arg == "--min-shared" || arg == "--anchor-error-ms")) => {
+        (
+          probe &&
+          ((!network && arg == "--min-shared") || arg == "--anchor-error-ms")
+        ) => {
         guard i < args.length() else {
           raise @clock.InvalidInput(arg, "Missing option value")
         }
@@ -243,6 +252,7 @@ fn parse_options(
     max_error_ms,
     portable_output,
     receipt,
+    html,
     published: false,
     strict,
     probe: if probe {

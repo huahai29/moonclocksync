@@ -201,15 +201,19 @@ fn[Schema] read_csv_rows(
 }
 
 ///|
-fn read_timestamp(value : String, source : String) -> Double raise ClockError {
+fn read_timestamp(
+  value : String,
+  source : String,
+  field~ : String = "device_time_s",
+) -> Double raise ClockError {
   let time_s = @string.parse_double(value.trim()) catch {
-    _ => raise InvalidInput(source, "Invalid device_time_s")
+    _ => raise InvalidInput(source, "Invalid \{field}")
   }
   guard time_s.is_finite() else {
-    raise InvalidInput(source, "device_time_s must be finite")
+    raise InvalidInput(source, "\{field} must be finite")
   }
   if time_s == 0.0 && nonzero_mantissa(value.trim()) {
-    raise InvalidInput(source, "Nonzero device_time_s underflowed to zero")
+    raise InvalidInput(source, "Nonzero \{field} underflowed to zero")
   }
   time_s
 }

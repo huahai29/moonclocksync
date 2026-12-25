@@ -1,0 +1,5 @@
+id,from_clock,from_s,to_clock,to_s,min_ms,max_ms
+触发到曝光,PLC,101.5,Camera,0.506,0,10
+曝光到采样,Camera,0.506,DAQ,11.509,0,4
+采样到确认,DAQ,11.509,PLC,101.514,2,8
+触发到确认,PLC,101.5,PLC,101.514,10,16

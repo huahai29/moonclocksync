@@ -25,6 +25,8 @@ moon test --target native -p huahai29/moonclocksync
 moon run examples/library --target wasm-gc
 moon run examples/audit --target wasm-gc
 moon run examples/stream --target native
+moon run examples/network --target native
+moon run --target wasm-gc tests/network_reference
 moon run --target wasm-gc tests/acceptance
 moon run --target wasm-gc tests/reference
 python tests/package_smoke.py

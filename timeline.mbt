@@ -18,16 +18,88 @@ pub fn timeline_csv(
 }
 
 ///|
-/// Validate every timestamp and sort before returning the first complete
-/// CSV row. The iterator is single-use and never splits a quoted record.
+/// Validate all timestamps before returning a single-use CSV iterator.
+/// Ordered logs merge lazily, other logs are sorted before the first row.
+/// The iterator snapshots its inputs and never splits a quoted record.
 pub fn timeline_chunks(
   reference : Array[Event],
   device : Array[Event],
   model : ClockModel,
 ) -> Iter[String] raise ClockError {
-  let events : Array[TimedEvent] = []
-  add_timeline(events, reference, device, model, "")
-  encode_timeline(events, false)
+  let (ordered, aligned) = project_timeline(reference, device, model)
+  // Events are immutable, but callers may update the arrays (or model
+  // knots) before consuming the iterator. Freeze references and times.
+  let r = reference.copy()
+  let d = device.copy()
+  let identity = i => i
+  let (ri, di) = if ordered {
+    (identity, identity)
+  } else {
+    let ri = row_order(r.length(), (x, y) => r[x].time_s.compare(r[y].time_s))
+    let di = row_order(d.length(), (x, y) => {
+      let cmp = aligned[x].compare(aligned[y])
+      if cmp == 0 {
+        d[x].time_s.compare(d[y].time_s)
+      } else {
+        cmp
+      }
+    })
+    (ri, di)
+  }
+  let mut i = 0
+  let mut j = 0
+  encode_rows(r.length() + d.length(), false, (_, out) => {
+    // Reference rows win ties. All other ties already have the correct
+    // original time and input order within each side.
+    if i < r.length() &&
+      (j == d.length() || r[ri(i)].time_s.compare(aligned[di(j)]) <= 0) {
+      let row = r[ri(i)]
+      i += 1
+      write_row(out, row.time_s, "reference", row)
+    } else {
+      let index = di(j)
+      let row = d[index]
+      let time = aligned[index]
+      j += 1
+      write_row(out, time, "device", row)
+    }
+  })
+}
+
+///|
+// A monotone run only needs a direction. Reverse traversal is valid only
+// for strictly decreasing keys, otherwise equal-time rows would be reversed.
+// For mixed logs sort row indices rather than allocating TimedEvent objects.
+fn row_order(n : Int32, compare : (Int32, Int32) -> Int32) -> (Int32) -> Int32 {
+  let mut asc = true
+  let mut desc = true
+  for i in 1..<n {
+    let cmp = compare(i - 1, i)
+    if cmp > 0 {
+      asc = false
+    } else {
+      desc = false
+    }
+    if !asc && !desc {
+      break
+    }
+  }
+  if asc {
+    return i => i
+  }
+  if desc {
+    return i => n - 1 - i
+  }
+  let order = Array::makei(n, i => i)
+  order.sort_by((i, j) => {
+    let cmp = compare(i, j)
+    if cmp == 0 {
+      i.compare(j)
+    } else {
+      cmp
+    }
+  })
+  i => order[i]
 }
 
 ///|
@@ -40,6 +112,44 @@ fn collect_csv(chunks : Iter[String]) -> String {
 }
 
 ///|
+// Check both clock domains. Rounding can collapse distinct device times
+// into one aligned instant, so checking only aligned timestamps would
+// incorrectly accept reversed device rows within a tie.
+fn project_timeline(
+  reference : Array[Event],
+  device : Array[Event],
+  model : ClockModel,
+) -> (Bool, Array[Double]) raise ClockError {
+  validate_model(model)
+  let mut ordered = true
+  for i, event in reference.iter2() {
+    guard event.time_s.is_finite() else {
+      raise InvalidInput("reference", "device_time_s must be finite")
+    }
+    if i > 0 && reference[i - 1].time_s.compare(event.time_s) > 0 {
+      ordered = false
+    }
+  }
+  let mut previous = 0.0
+  let aligned = Array::makei(device.length(), i => {
+    let t = device[i].time_s
+    guard t.is_finite() else {
+      raise InvalidInput("device", "device_time_s must be finite")
+    }
+    let time = model.apply(t)
+    guard time.is_finite() else {
+      raise CalibrationError("Aligned time overflowed")
+    }
+    if i > 0 && (device[i - 1].time_s > t || previous.compare(time) > 0) {
+      ordered = false
+    }
+    previous = time
+    time
+  })
+  (ordered, aligned)
+}
+
+///|
 fn add_timeline(
   events : Array[TimedEvent],
   reference : Array[Event],
@@ -47,11 +157,19 @@ fn add_timeline(
   model : ClockModel,
   session_id : String,
 ) -> Unit raise ClockError {
-  validate_model(model)
+  let (_, aligned) = project_timeline(reference, device, model)
+  append_timeline(events, reference, device, aligned, session_id)
+}
+
+///|
+fn append_timeline(
+  events : Array[TimedEvent],
+  reference : Array[Event],
+  device : Array[Event],
+  aligned : Array[Double],
+  session_id : String,
+) -> Unit {
   for event in reference {
-    guard event.time_s.is_finite() else {
-      raise InvalidInput("reference", "device_time_s must be finite")
-    }
     events.push({
       session_id,
       aligned_s: event.time_s,
@@ -60,17 +178,10 @@ fn add_timeline(
       order: events.length(),
     })
   }
-  for event in device {
-    guard event.time_s.is_finite() else {
-      raise InvalidInput("device", "device_time_s must be finite")
-    }
-    let aligned_s = model.apply(event.time_s)
-    guard aligned_s.is_finite() else {
-      raise CalibrationError("Aligned time overflowed")
-    }
+  for i, event in device.iter2() {
     events.push({
       session_id,
-      aligned_s,
+      aligned_s: aligned[i],
       source: "device",
       event,
       order: events.length(),
@@ -99,10 +210,41 @@ fn encode_timeline(events : Array[TimedEvent], sessions : Bool) -> Iter[String] 
       a.order.compare(b.order)
     }
   })
+  encode_rows(events.length(), sessions, (i, out) => {
+    let row = events[i]
+    let chars = write_row(out, row.aligned_s, row.source, row.event)
+    if sessions {
+      out.write_char(',')
+      write_csv_text(out, row.session_id)
+    }
+    chars + row.session_id.length()
+  })
+}
+
+///|
+fn write_row(
+  out : StringBuilder,
+  aligned_s : Double,
+  source : String,
+  event : Event,
+) -> Int32 {
+  out.write_string("\{aligned_s},\{source},\{event.time_s},")
+  write_csv_text(out, event.pulse_id)
+  out.write_char(',')
+  write_csv_text(out, event.label)
+  event.pulse_id.length() + event.label.length()
+}
+
+///|
+fn encode_rows(
+  count : Int32,
+  sessions : Bool,
+  write : (Int32, StringBuilder) -> Int32,
+) -> Iter[String] {
   let mut cursor = 0
   let mut header = true
   Iter(() => {
-    if !header && cursor == events.length() {
+    if !header && cursor == count {
       return None
     }
     let out = StringBuilder()
@@ -116,22 +258,11 @@ fn encode_timeline(events : Array[TimedEvent], sessions : Bool) -> Iter[String] 
     }
     // Bound both rows per batch and accumulated variable-size text.
     // An exceptionally long record is emitted whole, on its own if needed.
-    let stop = (cursor + 256).min(events.length())
+    let stop = (cursor + 256).min(count)
     let mut chars = 0
     while cursor < stop && chars < 32768 {
-      let row = events[cursor]
+      chars += write(cursor, out)
       cursor += 1
-      chars += row.event.pulse_id.length() +
-        row.event.label.length() +
-        row.session_id.length()
-      out.write_string("\{row.aligned_s},\{row.source},\{row.event.time_s},")
-      write_csv_text(out, row.event.pulse_id)
-      out.write_char(',')
-      write_csv_text(out, row.event.label)
-      if sessions {
-        out.write_char(',')
-        write_csv_text(out, row.session_id)
-      }
       out.write_char('\n')
     }
     Some(out.to_string())

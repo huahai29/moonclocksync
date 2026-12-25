@@ -125,6 +125,40 @@ fn csv(n : Int32) -> Int32 raise {
 }
 
 ///|
+// Merge two ordered sources, with one equal timestamp every other pair.
+// Check all records in place without reassembling a second timeline.
+fn timeline(n : Int32) -> Int32 raise {
+  let reference = Array::makei(n / 2, i => {
+    @clock.Event::new((2 * i + 12).to_double(), label="r")
+  })
+  let device = Array::makei(n / 2, i => {
+    @clock.Event::new((2 * i + i % 2).to_double(), label="d")
+  })
+  let mut count = -1
+  for chunk in @clock.timeline_chunks(reference, device, clock_model()) {
+    assert_true(chunk.has_suffix("\n"))
+    for line in chunk.split("\n") {
+      if line.is_empty() {
+        continue
+      }
+      let i = count / 2
+      let expected = if count < 0 {
+        "aligned_time_s,source,device_time_s,pulse_id,event"
+      } else if count % 2 == 0 {
+        let t = 2 * i + 12
+        "\{t},reference,\{t},,r"
+      } else {
+        let t = 2 * i + i % 2
+        "\{t + 12},device,\{t},,d"
+      }
+      assert_eq(line.to_owned(), expected)
+      count += 1
+    }
+  }
+  count
+}
+
+///|
 fn workload(task : String, quick : Bool) -> Json raise {
   let (n, checked) = match task {
     "calibrate" => {
@@ -142,6 +176,10 @@ fn workload(task : String, quick : Bool) -> Json raise {
     "csv" => {
       let n = if quick { 2048 } else { 100000 }
       (n, csv(n))
+    }
+    "timeline" => {
+      let n = if quick { 4096 } else { 200000 }
+      (n, timeline(n))
     }
     _ => fail("Unknown benchmark")
   }
@@ -165,7 +203,7 @@ fn workload(task : String, quick : Bool) -> Json raise {
 fn main {
   guard @env.args()[:] is [.., task, mode] &&
     (mode == "quick" || mode == "full") else {
-    abort("Expected {calibrate,audit,edges,csv} {quick,full}")
+    abort("Expected {calibrate,audit,edges,csv,timeline} {quick,full}")
   }
   println(workload(task, mode == "quick").stringify()) catch {
     e => abort("Benchmark error: \{e}")

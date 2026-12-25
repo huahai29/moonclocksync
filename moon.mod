@@ -1,6 +1,6 @@
 name = "huahai29/moonclocksync"
 
-version = "0.11.0"
+version = "0.12.0"
 
 readme = "README.md"
 
@@ -10,6 +10,6 @@ license = "MIT"
 
 keywords = [ "clock", "synchronization", "calibration", "time-series", "csv" ]
 
-description = "Offline clock calibration and event alignment for two device logs."
+description = "Offline clock calibration, event alignment and bounded multi-device latency analysis."
 
 preferred_target = "js"
