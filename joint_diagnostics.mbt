@@ -196,22 +196,31 @@ fn diagnose_clocks(
 }
 
 ///|
-// Any single clock whose removal resolves all conflicts must occur on
-// this witness cycle. Feasibility after removal need not imply connectivity.
-fn removable_clocks(
-  marks : ArrayView[ClockMark],
+// A single repair must hit every negative cycle. Removing a clock drops
+// only its own vertices and incident arcs; orphan pulse vertices do not
+// affect feasibility. Reuse the original graph and exact tick scale.
+fn ClockGraph::removable_clocks(
+  self : ClockGraph,
   reference : String,
-  conflict : Array[NetworkNode],
-  u : ClockUnits,
+  cycle : Array[Int32],
 ) -> Array[String] {
-  let seen : Map[String, Bool] = Map([])
+  fn witnesses(path : Array[Int32]) -> Map[String, Bool] {
+    let clocks : Map[String, Bool] = Map([])
+    for i in path {
+      if self.nodes[i].clock is Some(name) && name != reference {
+        clocks.set(name, true)
+      }
+    }
+    clocks
+  }
+  let mut pending = witnesses(cycle).keys().collect()
   let names = []
-  for n in conflict {
-    if n.clock is Some(name) && name != reference && !seen.contains(name) {
-      seen.set(name, true)
-      let rest = marks.to_owned().filter(m => m.clock != name)
-      if reference_graph(rest, reference, u).potentials() is Feasible(_) {
-        names.push(name)
+  while pending.pop() is Some(name) {
+    match self.potentials(exclude=name) {
+      Feasible(_) => names.push(name)
+      Inconsistent(other) => {
+        let required = witnesses(other)
+        pending = pending.filter(c => required.contains(c))
       }
     }
   }

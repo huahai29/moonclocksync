@@ -53,7 +53,8 @@ fn publish_csv(
   options : CommandOptions,
   report : Json,
 ) -> Json raise @clock.ClockError {
-  let stage = begin_stage(output, options.receipt)
+  let directory = check_directory(output, true, windows_component)
+  let stage = begin_stage(directory, options.receipt)
   let strategy = {
     errdefer {
       let msg = stage.cleanup()
@@ -115,32 +116,38 @@ fn write_timeline(
 // List a bounded sample of names without opening any child or following links.
 // The host reports type tags, while MoonBit owns the report schema and order.
 extern "js" fn staging_names(
-  path : String,
+  directory : CheckedDirectory,
   prefix : String,
   limit : Int32,
 ) -> FixedArray[String] =
-  #| (path, prefix, limit) => {
+  #| (directory, prefix, limit) => {
   #|   const fs = process.getBuiltinModule('node:fs');
   #|   try {
-  #|     if (!fs.lstatSync(path).isDirectory()) throw Error('expected a real directory');
-  #|     const dir = fs.opendirSync(path);
-  #|     const result = [];
+  #|     if (directory.error) throw Error(directory.error);
+  #|     const {base,fd} = directory.openParent();
   #|     try {
-  #|       for (let entry; (entry = dir.readSync()) !== null;) {
-  #|         if (!entry.name.startsWith(prefix)) continue;
-  #|         const kind = entry.isDirectory() ? 'd' : entry.isSymbolicLink() ? 'l' : 'f';
-  #|         result.push(kind + entry.name);
-  #|         if (result.length > limit) break;
-  #|       }
-  #|     } finally { dir.closeSync(); }
-  #|     return result;
+  #|       const dir = fs.opendirSync(base);
+  #|       const result = [];
+  #|       try {
+  #|         directory.checkParent();
+  #|         for (let entry; (entry = dir.readSync()) !== null;) {
+  #|           if (!entry.name.startsWith(prefix)) continue;
+  #|           const kind = entry.isDirectory() ? 'd' : entry.isSymbolicLink() ? 'l' : 'f';
+  #|           result.push(kind + entry.name);
+  #|           if (result.length > limit) break;
+  #|         }
+  #|       } finally { dir.closeSync(); }
+  #|       directory.checkParent();
+  #|       return result;
+  #|     } finally { if (fd !== null) fs.closeSync(fd); }
   #|   } catch(e) { return ['!' + e.message]; }
   #| }
 
 ///|
 fn inspect_staging(path : String) -> Json raise @clock.ClockError {
   let limit = 1000
-  let rows = staging_names(path, ".moonclocksync-", limit)
+  let directory = check_directory(path, false, windows_component)
+  let rows = staging_names(directory, ".moonclocksync-", limit)
   let names : Array[String] = []
   let kinds : Map[String, String] = Map([])
   for row in rows {

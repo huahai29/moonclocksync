@@ -16,26 +16,17 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Install pinned MoonBit toolchain
-        shell: bash
-        run: |
-          VERSION="$(cat .moonbit-version)"
-          echo "installing moonc $VERSION"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            MOONBIT_INSTALL_VERSION="$VERSION" pwsh -NoProfile -Command "irm https://cli.moonbitlang.com/install/powershell.ps1 | iex"
-            echo "$USERPROFILE/.moon/bin" >> "$GITHUB_PATH"
-          else
-            curl -fsSL https://cli.moonbitlang.com/install/unix.sh -o /tmp/install-moonbit.sh
-            bash /tmp/install-moonbit.sh "$VERSION"
-            echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
-          fi
+        run: python scripts/install_ci_toolchain.py
       - name: Toolchain, provenance, format, strict check, and API gate
         shell: bash
         run: |
@@ -67,7 +58,9 @@ jobs:
       - name: Coverage budget, docs, oracle, CLI, and consistency manifest
         shell: bash
         run: |
-          node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs tests/benchmark-check.test.mjs
+          node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs tests/benchmark-check.test.mjs tests/version-check.test.mjs
+          python tests/test_install_ci_toolchain.py
+          python tests/test_fetch_ibl.py
           node scripts/coverage.mjs
           node tests/readme-check.mjs
           python tests/oracle.py
@@ -82,7 +75,7 @@ jobs:
         run: python scripts/test_cli.py CliTest.test_summary_scale_and_receipt
       - name: Fetch the published 0.13.0 baseline
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: 8b10cfc7e279844ee22a6e255a0c6df1b322159d
           path: _build/bench-0.13.0
@@ -92,7 +85,7 @@ jobs:
         run: node scripts/benchmark.mjs --against _build/bench-0.13.0
       - name: Upload validation artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: moonclocksync-validation-${{ matrix.os }}
           path: artifacts/
@@ -101,12 +94,14 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
       - name: Download platform manifests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: moonclocksync-validation-*
           path: downloaded

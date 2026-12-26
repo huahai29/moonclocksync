@@ -463,6 +463,25 @@ class CliTest(unittest.TestCase):
             self.run_cli(*args, "--summary", blocked, status=2)
             self.assertFalse(blocked.exists())
 
+    def test_summary_single_clock_repairs_at_capacity(self):
+        names = [f"clock{k}" for k in range(32)]
+        events = self.emit("events.csv", ["id", "clock", "device_time_s"], [("sample", names[1], 5)])
+        for faults in ([], [7], [7, 26]):
+            with self.subTest(faults=faults):
+                # 32 clocks, 64 shared pulses. A single timestamp is off by
+                # 0.25 s on each faulty clock, at a different pulse per clock.
+                marks = self.emit("marks.csv", ["clock", "pulse_id", "device_time_s"], [
+                    (name, p, p + (0.25 if k in faults and p == k else 0))
+                    for k, name in enumerate(names) for p in range(64)
+                ])
+                report = self.json_cli("sync", names[0], marks, events, "--summary",
+                                       "--max-rate-ppm", 50, "--anchor-error-ms", 0.05,
+                                       "--max-error-ms", 1, status=4 if faults else 0)
+                self.assertEqual(report["aligned_count"], int(not faults))
+                if faults:
+                    self.assertEqual(report["reason"], "inconsistent_clocks")
+                    self.assertEqual(report["repair_candidates"], [names[7]] if len(faults) == 1 else [])
+
     def test_summary_refuses_partial_output_and_incompatible_flags(self):
         marks = ROOT / "examples/sync-marks.csv"
         events = ROOT / "examples/sync-events.csv"
@@ -518,7 +537,7 @@ class CliTest(unittest.TestCase):
         self.assertIn("&lt;script&gt;", page)
         self.assertNotIn("<script>", page)
         self.assertIn("&lt;R&gt;", page)
-        self.assertIn("default-src 'none'", page)
+        self.check_html_policy(page)
         self.emit("marks.csv", ["clock", "pulse_id", "device_time_s"],
                   [("<R>", "x", 1), ("D", "x", 2), ("D", "<script>", 0)])
         page = self.run_cli(*args, status=4).stdout
@@ -540,7 +559,7 @@ class CliTest(unittest.TestCase):
         page = self.run_cli("network", inputs, faults, *opts, "--html", status=3).stdout
         self.assertIn("证据不足", page)
         self.assertIn("超限", page)
-        self.assertIn("default-src", page)
+        self.check_html_policy(page)
         self.assertEqual(page.count("<details "), 4)
         for args in [[], opts + ["--min-shared", "3"], opts + ["--html", "--html"],
                      opts + ["--extrapolate-s", "1"], opts + ["--receipt"]]:
@@ -587,6 +606,12 @@ class CliTest(unittest.TestCase):
         script = self.work / "inject.cjs"
         script.write_text(source, encoding="utf-8")
         return {**os.environ, "NODE_OPTIONS": f'--require "{script.as_posix()}"'}
+
+    def check_html_policy(self, page):
+        self.assertIn('http-equiv="Content-Security-Policy"', page)
+        for directive in ["default-src 'none'", "style-src 'unsafe-inline'",
+                          "base-uri 'none'", "form-action 'none'"]:
+            self.assertIn(directive, page)
 
     def check_receipt(self, report, path, strategy):
         payload = path.read_bytes()
@@ -695,9 +720,52 @@ fs.readSync = (fd, buf, start, n, pos) => {
         if not 0 < n < len(buf) or Path(buf.value) == directory:
             self.skipTest("8.3 aliases unavailable on this volume")
         target = Path(buf.value) / "new.csv"
+        self.assertEqual(self.json_cli("inspect-staging", target.parent)["entries"], [])
         report = self.json_cli("align", "--receipt", REFERENCE, DEVICE, target)
         self.check_receipt(report, directory / "new.csv", "hard_link")
         self.run_cli("align", REFERENCE, DEVICE, target, "--portable-output", status=2)
+
+    @unittest.skipUnless(os.name == "nt", "Win32 filenames")
+    def test_delivery_rejects_unsafe_windows_names_before_staging(self):
+        # Only inject the unsafe argument after installing a no-write guard.
+        env = self.preload("""
+const fs = require('node:fs'), p = require('node:path');
+fs.mkdtempSync = fs.linkSync = () => { throw Error('unexpected staging'); };
+const open = fs.openSync;
+fs.openSync = (path, flags, ...args) => {
+  if (typeof flags === 'string' && /[wa+]/.test(flags)) throw Error('unexpected write');
+  return open(path, flags, ...args);
+};
+process.argv[process.argv.length - 1] = p.join(__dirname, process.env.BAD_NAME);
+""")
+        existing = self.work / "exist.csv"
+        existing.write_bytes(b"original")
+        for name in ["exist.csv.", "out.csv ", "CoN", "prn", "Aux.log", "NUL.csv.gz",
+                     "nul .csv", "com1", "LPT9.txt", "COM¹", "Lpt³.csv", "CONIN$", "conout$.csv",
+                     'a"b', "a<b", "a>b", "a|b", "a*b", "a?b", "a:b", "a\x1fb"]:
+            with self.subTest(name=name):
+                result = self.run_cli("align", "--portable-output", "--receipt", REFERENCE, DEVICE,
+                                      existing, status=2, env={**env, "BAD_NAME": name})
+                self.assertIn("expected an output filename", result.stderr)
+                self.assertEqual(result.stdout, "")
+        self.assertEqual(existing.read_bytes(), b"original")
+        self.assertEqual(set(self.work.iterdir()), {existing, self.work / "inject.cjs"})
+
+    @unittest.skipUnless(os.name == "nt", "Win32 drive aliases")
+    def test_delivery_tilde_does_not_authorize_a_different_drive(self):
+        directory = self.work / "DATA~1"
+        directory.mkdir()
+        env = self.preload("""
+const fs = require('node:fs'), p = require('node:path');
+const dir = p.join(__dirname,'DATA~1'), real = fs.realpathSync.native, stat = fs.lstatSync;
+// Model a substituted drive with matching directory identity but a different root.
+const other = (dir[0].toUpperCase() === 'X' ? 'Y' : 'X') + dir.slice(1);
+fs.realpathSync.native = path => path === dir ? other : real(path);
+fs.lstatSync = (path, ...args) => stat(path === other ? dir : path, ...args);
+fs.mkdtempSync = () => { throw Error('unexpected staging'); };
+""")
+        for args in [["align", REFERENCE, DEVICE, directory / "out.csv"], ["inspect-staging", directory]]:
+            self.assertIn("expected a real", self.run_cli(*args, status=2, env=env).stderr)
 
     def test_delivery_rejects_nested_directory_links_even_before_dotdot(self):
         real = self.work / "real"
@@ -711,6 +779,7 @@ fs.readSync = (fd, buf, start, n, pos) => {
             link.symlink_to(real, target_is_directory=True)
         for path in [link / "nested" / "out.csv", link / ".." / "out.csv"]:
             self.run_cli("align", REFERENCE, DEVICE, path, "--portable-output", status=2)
+            self.run_cli("inspect-staging", path.parent, status=2)
         self.assertFalse((sub / "out.csv").exists())
         self.assertFalse((self.work / "out.csv").exists())
         allowed = sub / ".." / "out.csv"
@@ -787,6 +856,26 @@ fs.linkSync = (src, dst) => {
         self.run_cli("align", REFERENCE, DEVICE, failed, "--portable-output", status=2, env=env)
         self.assertEqual(failed.read_text(encoding="utf-8"), "winner")
         self.assertEqual(self.json_cli("inspect-staging", self.work)["entries"], [])
+
+    def test_delivery_inspection_rechecks_directory_after_open(self):
+        env = self.preload("""
+const fs = require('node:fs'), open = fs.opendirSync, stat = fs.lstatSync;
+fs.opendirSync = (...args) => {
+  if (process.platform === 'linux' && fs.existsSync('/proc/self/fd') &&
+      !args[0].startsWith('/proc/self/fd/')) throw Error('inspection did not use the verified fd');
+  const dir = open(...args);
+  fs.lstatSync = (...args) => {
+    const info = stat(...args);
+    info.ino += 1n;
+    return info;
+  };
+  dir.readSync = () => { throw Error('unexpected enumeration'); };
+  return dir;
+};
+""")
+        result = self.run_cli("inspect-staging", self.work, status=2, env=env)
+        self.assertIn("directory replaced", result.stderr)
+        self.assertEqual(result.stdout, "")
 
     def test_delivery_staging_inspection_never_follows_or_deletes(self):
         existing = self.work / ".moonclocksync-active"

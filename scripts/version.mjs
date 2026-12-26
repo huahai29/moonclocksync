@@ -4,8 +4,9 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 const root = new URL('../', import.meta.url);
 const moduleText = readFileSync(new URL('moon.mod', root), 'utf8');
-const match = moduleText.match(/^version\s*=\s*"([^"]+)"/m);
-if (!match) throw Error('Cannot locate version in moon.mod');
+const declarations = moduleText.split(/\r?\n/).filter(line => /^\s*version\s*=/.test(line));
+const match = declarations.length === 1 && declarations[0].match(/^\s*version\s*=\s*"(\d+\.\d+\.\d+)"\s*$/);
+if (!match) throw Error('Expected one numeric version "X.Y.Z" in moon.mod');
 const version = match[1];
 
 const paths = [

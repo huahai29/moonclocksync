@@ -50,17 +50,19 @@ moon run --target js cmd/main -- verify-receipt report.json delivered.csv
 
 ## 新文件如何出现
 
-1. 逐层检查输出目录，拒绝符号链接和目录连接点。路径包含 `..` 时，回到上一级前经过的目录也须满足这一要求。Windows 的 `RUNNER~1` 等 8.3 短路径在展开后仍指向同一目录且没有经过链接时可使用。拒绝已存在的目标，包括悬空符号链接。后续创建仍以文件系统的独占语义为准。
+1. 逐层检查输出目录，拒绝符号链接和目录连接点。路径包含 `..` 时，回到上一级前经过的目录也须满足这一要求。Windows 的 `RUNNER~1` 等 8.3 短路径须保留相同的根和目录层数，并逐个核对展开位置和目录身份。拒绝已存在的目标，包括悬空符号链接。后续创建仍以文件系统的独占语义为准。
 2. 在同级新建 `.moonclocksync-*` 暂存目录，以独占方式打开其中的 `timeline.csv`。循环处理短写，完成后同步文件并核对暂存目录、文件身份、长度与链接数。启用回执时读回校验失败会在发布前中止。
 3. 默认使用硬链接独占发布。其他进程抢先创建同名目标时，本次写入失败，已有目标保留。发布后复查目标身份。Linux 可用 `/proc/self/fd` 时经已打开的父目录描述符访问目标。
 4. 清理前重新核对暂存身份。检测到路径替换时跳过有风险的删除。最后在受支持的平台同步父目录。
 
-`--portable-output` 仅在硬链接失败并返回 `EPERM`、`ENOSYS`、`ENOTSUP`、`EOPNOTSUPP`、`EXDEV` 或 `EINVAL` 时允许降级。从原始描述符复制到独占创建的目标，并对目标执行同步。复制过程可见，故障可能留下不完整的目标。程序不会自动删除已创建的目标。
+Windows 上，程序在创建暂存目录前检查文件名和路径中的普通目录名。拒绝末尾的点或空格、控制字符、非法字符、保留设备名及其带扩展名形式，例如 `NUL.csv`、`COM¹`、`LPT9.log`、`CONIN$` 和 `CONOUT$`。这能避免接收方使用常规工具时读到不同的文件或设备。可参考微软的[文件和路径命名规则](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)和[控制台设备说明](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew#consoles)。
+
+`--portable-output` 同样执行上述检查，仅在硬链接失败并返回 `EPERM`、`ENOSYS`、`ENOTSUP`、`EOPNOTSUPP`、`EXDEV` 或 `EINVAL` 时允许降级。从原始描述符复制到独占创建的目标，并对目标执行同步。复制过程可见，故障可能留下不完整的目标。程序不会自动删除已创建的目标。
 
 ## 退出码 2 时如何处理
 
 - 文件拒绝、输入校验或暂存写入失败时，检查错误原因和输出路径。
 - 出现 `CSV already published`、`CSV published but`、`output created but` 或 `output may be incomplete` 时，目标可能已经存在。先核对文件再决定是否换用新路径重跑。标准输出断开不会撤销已完成的文件交付。
-- `inspect-staging DIRECTORY` 只读检查该目录下名称以 `.moonclocksync-` 开头的条目，报告 `name` 和 `kind`（`directory`、`symlink` 或 `other`）。最多返回 1,000 项，超过时 `truncated` 为 `true`。不打开子目录，不递归，不清理。条目可能属于仍在运行的任务或其他程序。名称本身不能证明条目可删除。
+- `inspect-staging DIRECTORY` 沿用写入时的目录检查。在打开目录前后和枚举结束后复核目录及祖先身份，发现替换时返回退出码 2，丢弃本次结果。在可用的 Linux 系统上，巡检和写入都通过已核对身份的目录描述符（`/proc/self/fd`）定位目录。巡检只报告名称以 `.moonclocksync-` 开头的条目的 `name` 和 `kind`（`directory`、`symlink` 或 `other`）。最多返回 1,000 项，超过时 `truncated` 为 `true`。不打开子目录，不递归，不清理。条目可能属于仍在运行的任务或其他程序。名称本身不能证明条目可删除。
 
 同步结果描述操作系统调用返回的状态。底层设备缓存、网络文件系统和电源故障仍会影响持久性。文件身份检查只能发现检查时可见的变化，无法提供外部恶意并发下的事务隔离。建议使用独占、受信任的输出目录。

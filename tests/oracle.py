@@ -661,6 +661,24 @@ def verify_edge_boundaries(work: Path) -> None:
         assert report["device"]["ambiguous"] == int(count > 1)
         assert report["device"]["no_candidate"] == int(count == 0)
 
+    # Compare the guard pulse against an exact rational cone. The elapsed
+    # device time cannot be represented as a finite binary64 difference.
+    for sign in [1, -1]:
+        rs = sorted(sign * x for x in [1e307, 9e307, 1.7e308])
+        ds = sorted([*rs, sign * -1e308])
+        ref = write_csv(work / "guard-r.csv", header, [(r,) for r in rs])
+        dev = write_csv(work / "guard-d.csv", header, [(d,) for d in ds])
+        anchors = write_csv(work / "guard-a.csv", ["reference_pulse", "device_pulse"],
+                            [(2, 3), (3, 4)] if sign == 1 else [(1, 1), (2, 2)])
+        dr = Fraction(sign * 1e307) - Fraction(sign * 9e307)
+        dd = Fraction(sign * -1e308) - Fraction(sign * 9e307)
+        for ppm in (500000, 600000):
+            overlap = abs(dr - dd) <= abs(dd) * Fraction(ppm, 1_000_000) + Fraction(1, 1000)
+            report = json.loads(run_cli("match-edges", ref, dev, anchors, 1,
+                                        "--max-rate-ppm", ppm, "--extrapolate-s", 8.1e307))
+            assert report["extrapolated_pairs"] == int(not overlap)
+            for side in ("reference", "device"):
+                assert report[side]["ambiguous"] == int(overlap)
 
     # Adjacent intervals can each spend the same middle marker's jitter
     # budget in opposite directions, making the joint constraint impossible.

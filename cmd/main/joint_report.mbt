@@ -94,7 +94,7 @@ fn joint_html(r : @clock.JointReport) -> String {
   out.write_string(
     (
       $|<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-      $|<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+      $|<meta http-equiv="Content-Security-Policy" content="\{report_csp}">
       $|<title>联合校准 · MoonClockSync</title><style>\{report_css}
       $|article{margin-top:20px}section{padding:18px 22px}section+section{border-top:1px solid #e4ecef}
       $|.line{display:grid;grid-template-columns:1fr 1.25fr 1.6fr 1.35fr;gap:16px;align-items:center}

@@ -287,3 +287,65 @@ test "extrapolation guard band remains safe when candidate bounds overflow near 
   assert_eq(report.extrapolated_pairs, 0)
   assert_eq(report.device.ambiguous, 1)
 }
+
+///|
+test "guard competitors survive overflowing elapsed times in both directions" {
+  for before in [true, false] {
+    let (rt, dt, a, b) = if before {
+      ([1.0e307, 9.0e307, 1.7e308], [-1.0e308, 1.0e307, 9.0e307, 1.7e308], 2, 3)
+    } else {
+      (
+        [-1.7e308, -9.0e307, -1.0e307],
+        [-1.7e308, -9.0e307, -1.0e307, 1.0e308],
+        1,
+        1,
+      )
+    }
+    // The guard pulse is 1.9e308 s from the origin. The observed 8e307 s
+    // is inside its 60% cone, but strictly outside the 50% cone.
+    for rate in [500000.0, 600000.0] {
+      let report = match_edges_configured(
+          EdgeTrace::from_pulse_times(rt),
+          EdgeTrace::from_pulse_times(dt),
+          [
+            { reference_pulse: a, device_pulse: b, },
+            { reference_pulse: a + 1, device_pulse: b + 1, },
+          ],
+          1.0,
+          {
+            ..EdgeMatchingOptions::default(),
+            extrapolate_s: 8.1e307,
+            max_rate_ppm: Some(rate),
+          },
+        ).report
+      let disputed = if rate == 600000.0 { 1 } else { 0 }
+      assert_eq(report.extrapolated_pairs, 1 - disputed)
+      assert_eq(report.reference.ambiguous, disputed)
+      assert_eq(report.device.ambiguous, disputed)
+    }
+  }
+}
+
+///|
+test "the maximum finite horizon never activates an infinite elapsed time" {
+  let times = [-1.7e308, 0.0, 1.7e308]
+  let largest = 0x7fefffffffffffffUL.reinterpret_as_double()
+  assert_eq(active_horizon(times, 3, largest, before=true), 1)
+  assert_eq(active_horizon(times, 1, largest, before=false), 2)
+}
+
+///|
+test "a nonfinite guard vetoes uniqueness on either boundary" {
+  let trace = MatchSide::new([1.9, 1.9000000000000001])
+  let area = bracket(
+    MatchSide::new([0.0, 1.7e308]),
+    trace,
+    { reference_pulse: 1, device_pulse: 1, },
+    { reference_pulse: 2, device_pulse: 2, },
+  )
+  let (limit, margin) = matching_precision(area, 0.001)
+  assert_false(margin.is_finite())
+  let bounds = candidate_bounds(1.9, area, limit, None)
+  assert_false(bounds.before_boundary(0.0, margin, upper=false))
+  assert_true(bounds.before_boundary(0.0, margin, upper=true))
+}

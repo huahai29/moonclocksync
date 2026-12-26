@@ -226,3 +226,90 @@ test "a fault too large for milliseconds keeps the conflict and omits its excess
   assert_true(!r.conflict.is_empty())
   assert_true(!Json(r).stringify().contains("excess_ms"))
 }
+
+///|
+test "negative witnesses preserve a one-subnormal discrepancy across extreme epochs" {
+  let tiny = 5.0e-324
+  let rows = [
+    clock_mark("R", "a", tiny),
+    clock_mark("R", "b", 1.0e308),
+    clock_mark("D", "a", 0),
+    clock_mark("D", "b", 1.0e308),
+  ]
+  let u = ClockUnits::new(clock_precision(tiny), 0, 0, 0)
+  let r = sync_clocks(rows, [ce("R", tiny)], "R", 0, 0)
+  assert_eq(r.reason, "inconsistent_clocks")
+  assert_eq(r.repair_candidates, ["D"])
+  let path = r.conflict
+  assert_true(path.length() >= 2 && path.length() <= 7)
+  let mut cost = 0N
+  for i in 1..<path.length() {
+    let a = path[i - 1]
+    let b = path[i]
+    if a.time_s is Some(x) && b.time_s is Some(y) {
+      assert_eq(a.clock, b.clock)
+      cost += u.micros(y) - u.micros(x)
+    } else {
+      let (p, m) = if a.pulse_id is Some(_) { (a, b) } else { (b, a) }
+      assert_true(
+        rows
+        .iter()
+        .any(row => {
+          p.pulse_id == Some(row.pulse_id) &&
+          m.clock == Some(row.clock) &&
+          m.time_s == Some(row.time_s)
+        }),
+      )
+    }
+  }
+  assert_eq(path[0].clock, path[path.length() - 1].clock)
+  assert_eq(path[0].time_s, path[path.length() - 1].time_s)
+  assert_eq(path[0].pulse_id, path[path.length() - 1].pulse_id)
+  assert_eq(cost, -u.micros(tiny))
+}
+
+///|
+test "overlapping and disjoint conflicts agree with exhaustive graph reconstruction" {
+  let shared = [
+    clock_mark("R", "x", 0),
+    clock_mark("L", "x", 0),
+    clock_mark("L", "y", 1),
+    clock_mark("C", "x", 0),
+    clock_mark("C", "y", 2),
+    clock_mark("C", "p", 3),
+    clock_mark("C", "q", 5),
+    clock_mark("C", "private", 6),
+    clock_mark("H", "p", 0),
+    clock_mark("H", "q", 1),
+  ]
+  let disjoint = shared + [clock_mark("F", "p", 0), clock_mark("F", "q", 3)]
+  let u = ClockUnits::new(52, 0, 0, 0)
+  for (rows, expected) in [(shared, ["C"]), (disjoint, [])] {
+    let report = sync_clocks(rows, [ce("R", 0)], "R", 0, 0)
+    assert_eq(report.repair_candidates, expected)
+    let rebuilt = []
+    for name in ["C", "F", "H", "L"] {
+      let rest = rows.filter(m => m.clock != name)
+      if reference_graph(rest, "R", u).potentials() is Feasible(_) {
+        rebuilt.push(name)
+      }
+    }
+    assert_eq(report.repair_candidates, rebuilt)
+  }
+}
+
+///|
+test "predecessor scans distinguish merged paths from cycles and handle the pass bound" {
+  assert_eq(cycle_start([1, -1, 1, 2]), None)
+  assert_eq(cycle_start([1, -1, 3, 4, 5, 4]), Some(4))
+  // Two vertices force the final-pass extraction before a periodic scan.
+  let u = ClockUnits::new(0, 0, 0, 0)
+  let graph = ClockGraph::build([clock_mark("R", "x", 0)], [], u)
+  graph.link(0, 1, 1N, 0N)
+  guard graph.potentials() is Inconsistent(path) else {
+    fail("missing negative cycle")
+  }
+  assert_eq(path.length(), 3)
+  assert_eq(path[0], path[2])
+  assert_true(path[0] != path[1])
+}

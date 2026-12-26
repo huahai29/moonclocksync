@@ -8,7 +8,10 @@ fn active_horizon(
   before~ : Bool,
 ) -> Int32 {
   let origin = times[anchor - 1]
-  let limit = inclusive_limit(horizon, origin.abs().max(horizon))
+  // Keep an overflowing duration outside even the largest finite horizon.
+  let limit = inclusive_limit(horizon, origin.abs().max(horizon)).min(
+    0x7fefffffffffffffUL.reinterpret_as_double(),
+  )
   if before {
     let mut begin = anchor - 1
     while begin > 0 && origin - times[begin - 1] <= limit {

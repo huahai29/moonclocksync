@@ -103,24 +103,69 @@ priv enum Potentials {
 }
 
 ///|
-// Bellman-Ford with an implicit zero-cost source for every component.
-// An update on pass V gives a predecessor chain leading into a negative cycle.
-fn ClockGraph::potentials(self : ClockGraph) -> Potentials {
+// A predecessor edge a -> b keeps h[b] >= h[a] + cost, since h[a] can
+// only decrease after the relaxation. Every predecessor cycle has at
+// least one strict inequality (the last vertex updated lowered its label
+// after its successor was set). Thus the directed cycle has negative cost.
+fn predecessor_cycle(prev : Array[Int32], start : Int32) -> Array[Int32] {
+  let cycle = [start]
+  let mut v = prev[start]
+  while v != start {
+    cycle.push(v)
+    v = prev[v]
+  }
+  cycle.push(start)
+  cycle.rev_in_place()
+  cycle
+}
+
+///|
+// Follow each predecessor at most once per check, including disconnected
+// components. Reaching a vertex from a different traversal is not a cycle.
+fn cycle_start(prev : Array[Int32]) -> Int32? {
+  let seen = Array::make(prev.length(), -1)
+  for root in 0..<prev.length() {
+    let mut v = root
+    while v >= 0 && seen[v] < 0 {
+      seen[v] = root
+      v = prev[v]
+    }
+    if v >= 0 && seen[v] == root {
+      return Some(v)
+    }
+  }
+  None
+}
+
+///|
+// Bellman-Ford with a zero-cost source per vertex. Alternate scan order
+// to propagate constraints along chronological chains in either direction.
+// A periodic O(V) predecessor check can stop long before the V-pass bound.
+fn ClockGraph::potentials(self : ClockGraph, exclude? : String) -> Potentials {
   let n = self.nodes.length()
   let h = Array::make(n, 0N)
   let prev = Array::make(n, -1)
-  // A source with unchanged potential cannot relax an edge that was
-  // already considered. Clearing before scanning retains back edges.
   let active = Array::make(n, true)
+  let blocked = Array::make(n, false)
+  if exclude is Some(clock) {
+    for (_, i) in self.times[clock] {
+      blocked[i] = true
+      active[i] = false
+    }
+  }
   let mut last = -1
-  for _ in 0..<n {
+  for pass in 0..<n {
     last = -1
-    for a, arcs in self.edges.iter2() {
+    for i in 0..<n {
+      let a = if pass % 2 == 0 { n - 1 - i } else { i }
       if !active[a] {
         continue
       }
       active[a] = false
-      for edge in arcs {
+      for edge in self.edges[a] {
+        if blocked[edge.dest] {
+          continue
+        }
         let alt = h[a] + edge.cost
         if alt < h[edge.dest] {
           h[edge.dest] = alt
@@ -133,19 +178,15 @@ fn ClockGraph::potentials(self : ClockGraph) -> Potentials {
     if last < 0 {
       return Feasible(h)
     }
+    if pass % 4 == 3 && cycle_start(prev) is Some(start) {
+      return Inconsistent(predecessor_cycle(prev, start))
+    }
   }
+  // An update on pass V gives a chain leading into a negative cycle.
   for _ in 0..<n {
     last = prev[last]
   }
-  let cycle = [last]
-  let mut v = prev[last]
-  while v != last {
-    cycle.push(v)
-    v = prev[v]
-  }
-  cycle.push(last)
-  cycle.rev_in_place()
-  Inconsistent(cycle)
+  Inconsistent(predecessor_cycle(prev, last))
 }
 
 ///|

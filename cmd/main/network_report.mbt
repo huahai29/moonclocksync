@@ -1,4 +1,7 @@
 ///|
+let report_csp : String = "default-src 'none';style-src 'unsafe-inline';base-uri 'none';form-action 'none'"
+
+///|
 // Standalone HTML. Only numerical scale positions enter CSS; user strings
 // are isolated in text nodes. Native details keep the file usable offline.
 fn html_text(value : String) -> String {
@@ -190,7 +193,7 @@ fn network_html(report : @clock.NetworkReport) -> String {
     (
       $|<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
       $|<meta name="viewport" content="width=device-width, initial-scale=1">
-      $|<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';base-uri 'none';form-action 'none'">
+      $|<meta http-equiv="Content-Security-Policy" content="\{report_csp}">
       $|<title>跨设备延迟报告 · MoonClockSync</title><style>\{report_css}</style></head><body><main>
       $|<header><svg width="34" height="26" viewBox="0 0 34 26" aria-hidden="true"><path d="M1 14H8L12 3L19 23L24 10L27 14H33" stroke="#087965" fill="none" stroke-width="3" stroke-linejoin="round"/></svg>
       $|MoonClockSync <span>v\{@clock.version()}</span></header>

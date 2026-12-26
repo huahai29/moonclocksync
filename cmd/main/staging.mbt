@@ -5,8 +5,127 @@
 priv type Stage
 
 ///|
-extern "js" fn begin_stage(path : String, digest : Bool) -> Stage =
-  #| (path, digest) => {
+// Reject device stems even with extensions or spaces before the first dot.
+// Win32 also recognizes superscript 1, 2 and 3 as port numbers.
+fn windows_component(name : String) -> Bool {
+  if name.is_empty() ||
+    name.has_suffix(".") ||
+    name.has_suffix(" ") ||
+    name
+    .iter()
+    .any(c => {
+      c < ' ' || c is ('<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+    }) {
+    return false
+  }
+  let head = match name.split_once(".") {
+    Some((part, _)) => part
+    None => name[:]
+  }
+  let stem = head.trim_end(chars=" ").to_owned().to_upper()
+  match stem {
+    "CON" | "NUL" | "PRN" | "AUX" | "CONIN$" | "CONOUT$" => false
+    _ if stem.length() == 4 &&
+      (stem.has_prefix("COM") || stem.has_prefix("LPT")) =>
+      !"123456789¹²³".contains(stem[3:])
+    _ => true
+  }
+}
+
+///|
+priv type CheckedDirectory
+
+///|
+// Both inspection and publication walk the raw path before normalizing "..".
+#borrow(valid_name)
+extern "js" fn check_directory(
+  path : String,
+  output : Bool,
+  valid_name : (String) -> Bool,
+) -> CheckedDirectory =
+  #| (path, output, validName) => {
+  #|   const fs = process.getBuiltinModule('node:fs');
+  #|   const p = process.getBuiltinModule('node:path');
+  #|   const stat = name => fs.lstatSync(name, {bigint:true});
+  #|   const same = (a,b) => a.dev === b.dev && a.ino === b.ino;
+  #|   const windows = process.platform === 'win32';
+  #|   const split = windows ? /[\\/]+/ : /\/+/;
+  #|   try {
+  #|     if (!path) throw Error(output ? 'output path must not be empty' : 'expected a real directory');
+  #|     const name = p.basename(path);
+  #|     if (output && (!name || name === '.' || name === '..' || path.endsWith('/') ||
+  #|         (windows && (path.endsWith('\\') || !validName(name)))))
+  #|       throw Error('expected an output filename');
+  #|     const raw = output ? p.dirname(path) : path;
+  #|     const parent = p.resolve(raw);
+  #|     const root = p.parse(raw).root;
+  #|     const start = p.resolve(root || '.');
+  #|     const drive = p.parse(start).root;
+  #|     const steps = start.slice(drive.length).split(split).concat(raw.slice(root.length).split(split));
+  #|     let cursor = drive;
+  #|     const parents = [];
+  #|     for (const part of steps) {
+  #|       if (!part || part === '.') continue;
+  #|       if (windows && part !== '..' && !validName(part)) throw Error('invalid directory name');
+  #|       cursor = p.join(cursor, part);
+  #|       const step = stat(cursor);
+  #|       if (!step.isDirectory() || step.isSymbolicLink())
+  #|         throw Error('directory must not traverse symbolic links');
+  #|       parents.push([cursor, step]);
+  #|     }
+  #|     const original = stat(parent);
+  #|     const actual = fs.realpathSync.native(raw);
+  #|     // An 8.3 alias expands one component, never a drive or a whole prefix.
+  #|     // Check identity at each expansion. A tilde alone proves nothing.
+  #|     const aliases = () => {
+  #|       if (!windows || p.parse(actual).root.toLowerCase() !== drive.toLowerCase()) return false;
+  #|       const source = parent.slice(drive.length).split(split);
+  #|       const expanded = actual.slice(drive.length).split(split);
+  #|       if (source.length !== expanded.length) return false;
+  #|       let short = drive, long = drive;
+  #|       for (let i = 0; i < source.length; i++) {
+  #|         short = p.join(short,source[i]);
+  #|         long = p.join(long,expanded[i]);
+  #|         if (source[i].toLowerCase() === expanded[i].toLowerCase()) continue;
+  #|         if (!/^[^. ]{1,8}(?:\.[^. ]{1,3})?$/.test(source[i]) ||
+  #|             !validName(expanded[i]) || !same(stat(short),stat(long)) ||
+  #|             p.relative(fs.realpathSync.native(short),long) !== '') return false;
+  #|       }
+  #|       return true;
+  #|     };
+  #|     if (!original.isDirectory() || (p.relative(parent, actual) !== '' && !aliases()) ||
+  #|         !same(original, stat(actual))) throw Error('expected a real directory');
+  #|     const checkParent = () => {
+  #|       for (const [entry, identity] of parents) {
+  #|         const dir = stat(entry);
+  #|         if (!dir.isDirectory() || !same(dir,identity)) throw Error('directory replaced');
+  #|       }
+  #|       if (!same(stat(parent),original)) throw Error('directory replaced');
+  #|     };
+  #|     // Open exactly the directory we inspected. Linux can keep using this
+  #|     // handle even if a path component is replaced between two checks.
+  #|     const openParent = () => {
+  #|       checkParent();
+  #|       if (windows) return {base:parent, fd:null};
+  #|       const flags = fs.constants;
+  #|       const fd = fs.openSync(parent, flags.O_RDONLY | (flags.O_DIRECTORY ?? 0) | (flags.O_NOFOLLOW ?? 0));
+  #|       try {
+  #|         if (!same(fs.fstatSync(fd,{bigint:true}),original)) throw Error('directory replaced');
+  #|         const proc = '/proc/self/fd/' + fd;
+  #|         const base = process.platform === 'linux' && fs.existsSync(proc) ? proc : parent;
+  #|         return {base,fd};
+  #|       } catch (e) { fs.closeSync(fd); throw e; }
+  #|     };
+  #|     return {name, openParent, checkParent};
+  #|   } catch(e) { return {error:e.message || e.code || 'I/O failure'}; }
+  #| }
+
+///|
+extern "js" fn begin_stage(
+  directory : CheckedDirectory,
+  digest : Bool,
+) -> Stage =
+  #| (directory, digest) => {
   #|   const fs = process.getBuiltinModule('node:fs');
   #|   const p = process.getBuiltinModule('node:path');
   #|   const s = { fs, size:0, directory:null };
@@ -25,55 +144,11 @@ extern "js" fn begin_stage(path : String, digest : Bool) -> Stage =
   #|     }
   #|   };
   #|   try {
-  #|     const parent = p.resolve(p.dirname(path));
-  #|     const name = p.basename(path);
-  #|     if (!path) throw Error('output path must not be empty');
-  #|     if (!name || name === '.' || name === '..' || path.endsWith('/') ||
-  #|         (process.platform === 'win32' && (path.endsWith('\\') || name.includes(':'))))
-  #|       throw Error('expected an output filename');
-  #|     // Check original components before path.resolve can fold away link/..
-  #|     // On Windows realpath expands 8.3 aliases. An alias must name the same
-  #|     // directory and no individual step may be a symlink or junction.
-  #|     const raw = p.dirname(path);
-  #|     const windows = process.platform === 'win32';
-  #|     const split = windows ? /[\\/]+/ : /\/+/;
-  #|     const root = p.parse(raw).root;
-  #|     const start = p.resolve(root || '.');
-  #|     const drive = p.parse(start).root;
-  #|     const steps = start.slice(drive.length).split(split).concat(raw.slice(root.length).split(split));
-  #|     let cursor = drive;
-  #|     const parents = [];
-  #|     for (const part of steps) {
-  #|       if (!part || part === '.') continue;
-  #|       cursor = p.join(cursor, part);
-  #|       const step = stat(cursor);
-  #|       if (!step.isDirectory() || step.isSymbolicLink())
-  #|         throw Error('output directory must not traverse symbolic links');
-  #|       parents.push([cursor, step]);
-  #|     }
-  #|     const original = stat(parent);
-  #|     const actual = fs.realpathSync.native(raw);
-  #|     if (!original.isDirectory() || !same(original, stat(actual)) ||
-  #|         (p.relative(parent, actual) !== '' &&
-  #|           !(windows && /~[0-9]+(?:[.\\/]|$)/.test(parent))))
-  #|       throw Error('expected a real output directory');
-  #|     s.checkParent = () => {
-  #|       for (const [entry, identity] of parents) {
-  #|         const dir = stat(entry);
-  #|         if (!dir.isDirectory() || !same(dir,identity)) throw Error('output directory replaced');
-  #|       }
-  #|       if (!same(stat(parent),original)) throw Error('output directory replaced');
-  #|     };
-  #|     let base = parent;
-  #|     if (process.platform !== 'win32') {
-  #|       const flags = fs.constants;
-  #|       s.directory = fs.openSync(parent, flags.O_RDONLY | (flags.O_DIRECTORY ?? 0) | (flags.O_NOFOLLOW ?? 0));
-  #|       if (!same(fdstat(s.directory),original)) throw Error('output directory changed');
-  #|       if (process.platform === 'linux') {
-  #|         const proc = '/proc/self/fd/' + s.directory;
-  #|         if (fs.existsSync(proc)) base = proc;
-  #|       }
-  #|     }
+  #|     if (directory.error) throw Error(directory.error);
+  #|     const {name} = directory;
+  #|     s.checkParent = directory.checkParent;
+  #|     const {base,fd} = directory.openParent();
+  #|     s.directory = fd;
   #|     s.target = p.join(base,name);
   #|     if (fs.lstatSync(s.target,{throwIfNoEntry:false})) throw Error('EEXIST: output already exists');
   #|     if (digest) s.hash = process.getBuiltinModule('node:crypto').createHash('sha256');
@@ -120,6 +195,7 @@ extern "js" fn Stage::write(self : Stage, chunk : String) -> String =
   #| (s, chunk) => {
   #|   try {
   #|     const data = Buffer.from(chunk, 'utf8');
+  #|     if (!Number.isSafeInteger(s.size + data.length)) throw Error('output byte count overflow');
   #|     s.writeAll(s.fd,data);
   #|     s.size += data.length;
   #|     if (s.hash) s.hash.update(data);
@@ -224,7 +300,7 @@ extern "js" fn Stage::close(self : Stage) -> String =
   #| }
 
 ///|
-extern "js" fn Stage::byte_count(self : Stage) -> Int32 = "s => s.size"
+extern "js" fn Stage::byte_count(self : Stage) -> Double = "s => s.size"
 
 ///|
 extern "js" fn Stage::sha256(self : Stage) -> String = "s => s.checksum"

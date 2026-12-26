@@ -131,12 +131,21 @@ fn CandidateBounds::before_boundary(
   let boundary = if upper { self.max_s + margin } else { self.min_s - margin }
   let bound = self.bound
   let elapsed = r - area.r0
+  // A non-finite guard may veto uniqueness, never remove a competitor.
+  if !limit.is_finite() {
+    return upper
+  }
+  let gap = elapsed - boundary
   let scale = if bound is None {
     area.r_span
   } else {
-    area.r_span.max(area.d_span)
+    // Guard pulses can lie many spans from the endpoint. At rates close
+    // to one, cancellation in delta +/- spread hides most of that scale.
+    area.r_span.max(area.d_span).max((d - area.d0).abs())
   }
-  if limit.is_finite() && (elapsed - boundary).abs() <= chord_error(scale) {
+  // Finite timestamps can have an infinite difference. Compare the original
+  // endpoints in ticks before NaN can move either cursor past a competitor.
+  if !gap.is_finite() || gap.abs() <= chord_error(scale) {
     if bound is Some(rate) {
       let first = before_cone_boundary(
         (area.r0, area.d0),

@@ -158,7 +158,7 @@ fn SyncPolicy::prepare(
     Inconsistent(cycle) => {
       graph.mark_isolated(reference, devices)
       let conflict = cycle.map(i => graph.nodes[i])
-      let candidates = removable_clocks(marks, reference, conflict, u)
+      let candidates = graph.removable_clocks(reference, cycle)
       return (
         {
           ..result,
