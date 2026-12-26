@@ -1,6 +1,6 @@
 name = "huahai29/moonclocksync"
 
-version = "0.14.0"
+version = "0.14.1"
 
 readme = "README.md"
 

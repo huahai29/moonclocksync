@@ -20,16 +20,50 @@ fn report_status(status : @clock.AuditStatus) -> (String, String) {
 }
 
 ///|
-fn display_ms(n : Double) -> String {
+fn rounded_display(n : Double) -> Double {
   if n.abs() >= 0.0001 && n.abs() < 100000.0 {
     let v = (n.abs() * 10000.0 + 0.5).to_int().to_double() / 10000.0
     if n < 0 {
-      (-v).to_string()
+      -v
     } else {
-      v.to_string()
+      v
     }
   } else {
-    n.to_string()
+    n
+  }
+}
+
+///|
+fn display_ms(n : Double) -> String {
+  rounded_display(n).to_string()
+}
+
+///|
+// Preserve all comparisons with either limit and avoid collapsing a
+// nonempty interval into a single displayed value.
+fn display_range(lo : Double, hi : Double, d : @clock.DelayBound) -> String {
+  let q = d.query
+  let a = rounded_display(lo)
+  let b = rounded_display(hi)
+  fn same_side(x : Double, rounded : Double) -> Bool {
+    x.compare(q.min_ms) == rounded.compare(q.min_ms) &&
+    x.compare(q.max_ms) == rounded.compare(q.max_ms)
+  }
+  // Even an outward-rounded binary64 endpoint can coincide with a limit
+  // which the exact interval strictly excludes.
+  if d.reason == "above_maximum" && lo == q.max_ms {
+    return "&gt; \{q.max_ms}"
+  }
+  if d.reason == "below_minimum" && hi == q.min_ms {
+    return "&lt; \{q.min_ms}"
+  }
+  let compact = same_side(lo, a) && same_side(hi, b) && (lo == hi || a != b)
+  if hi == lo {
+    (if compact { a } else { lo }).to_string()
+  } else if compact {
+    "\{a} – \{b}"
+  } else {
+    "\{lo} – \{hi}"
   }
 }
 
@@ -86,11 +120,7 @@ fn add_delay(
   let window = axis.bar(q.min_ms, q.max_ms, "window")
   let (range, interval) = match (d.lower_ms, d.upper_ms) {
     (Some(lo), Some(hi)) => {
-      let numbers = if hi == lo {
-        display_ms(lo)
-      } else {
-        "\{display_ms(lo)} – \{display_ms(hi)}"
-      }
+      let numbers = display_range(lo, hi, d)
       ("\{numbers} ms", axis.bar(lo, hi, "bound"))
     }
     _ => ("无连接", "")

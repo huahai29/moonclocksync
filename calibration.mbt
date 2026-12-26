@@ -200,21 +200,42 @@ fn linear_fit(pairs : Array[Pair]) -> ClockModel raise ClockError {
   }
   let first = pairs[0]
   let n = pairs.length().to_double()
+  // Centred differences improve conditioning, but a long recording can
+  // still lose the same low bits on every addition. Accumulate the tail
+  // of each sum, including both second moments, before computing the fit.
   let mut sum_x = 0.0
   let mut sum_y = 0.0
+  let mut tail_x = 0.0
+  let mut tail_y = 0.0
   for pair in pairs {
-    sum_x += pair.device_s - first.device_s
-    sum_y += pair.reference_s - first.reference_s
+    let x = pair.device_s - first.device_s
+    let y = pair.reference_s - first.reference_s
+    let next_x = sum_x + x
+    let next_y = sum_y + y
+    tail_x += sum_tail(sum_x, x, next_x)
+    tail_y += sum_tail(sum_y, y, next_y)
+    sum_x = next_x
+    sum_y = next_y
   }
-  let x_mean = sum_x / n
-  let y_mean = sum_y / n
-  let mut xx = 0.0
-  let mut xy = 0.0
+  let x_mean = (sum_x + tail_x) / n
+  let y_mean = (sum_y + tail_y) / n
+  let mut sum_xx = 0.0
+  let mut sum_xy = 0.0
+  let mut tail_xx = 0.0
+  let mut tail_xy = 0.0
   for pair in pairs {
     let x = pair.device_s - first.device_s - x_mean
-    xx += x * x
-    xy += x * (pair.reference_s - first.reference_s - y_mean)
+    let xx = x * x
+    let xy = x * (pair.reference_s - first.reference_s - y_mean)
+    let next_xx = sum_xx + xx
+    let next_xy = sum_xy + xy
+    tail_xx += sum_tail(sum_xx, xx, next_xx)
+    tail_xy += sum_tail(sum_xy, xy, next_xy)
+    sum_xx = next_xx
+    sum_xy = next_xy
   }
+  let xx = sum_xx + tail_xx
+  let xy = sum_xy + tail_xy
   let rate = xy / xx
   let device_origin_s = first.device_s + x_mean
   // Account for rounding of the device centroid before restoring the

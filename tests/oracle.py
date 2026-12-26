@@ -795,9 +795,50 @@ def verify_joint_rounding(work: Path) -> None:
             assert Fraction(math.nextafter(worst, -math.inf)) < exact <= Fraction(worst)
 
 
+def verify_rounding_and_inferred_edges(work: Path) -> None:
+    # Use exact fractions of the parsed inputs, including timestamps far from the fitted epoch.
+    model = work / "remote.json"
+    rate = 1 + 2.0**-14
+    for power in (31, 60):
+        x0 = 2.0**power
+        y0 = x0 * rate
+        model.write_text(json.dumps(dict(rate=rate, device_origin_s=x0, reference_origin_s=y0)),
+                         encoding="utf8")
+        times = [x0 / 32 + i * math.ulp(x0 / 32) for i in range(-40, 41)]
+        src = write_csv(work / "remote.csv", ["device_time_s", "event"], [(t, "hit") for t in times])
+        out = work / f"mapped-{power}.csv"
+        run_cli("apply", model, src, out, "--portable-output")
+        with out.open(encoding="utf8", newline="") as handle:
+            for row, t in zip(csv.DictReader(handle), times, strict=True):
+                expected = Fraction(y0) + (Fraction(t) - Fraction(x0)) * Fraction(rate)
+                assert float(row["aligned_time_s"]) == float(expected)
+
+    ref_times = [0, 1.002, 2.0009, 2.0029, 3.002, 4]
+    ref = write_csv(work / "global-r.csv", ["device_time_s"], [(t,) for t in ref_times])
+    dev = write_csv(work / "global-d.csv", ["device_time_s"], [(t,) for t in range(5)])
+    anchors = write_csv(work / "global-a.csv", ["reference_pulse", "device_pulse"],
+                        [(1, 1), (2, 2), (5, 4), (6, 5)])
+    # The fourth reference pulse is closer to the local prediction but impossible globally.
+    assert abs(Fraction(ref_times[3]) - 2) > Fraction(2, 1000) + Fraction(2, 1000000)
+    probe = json.loads(run_cli("probe-edges", ref, dev, anchors, "--max-rate-ppm", 1,
+                               "--anchor-error-ms", 1, "--min-shared", 5))
+    assert probe["status"] == "unique" and probe["witness"][2]["reference_pulse"] == 3
+    for refine in ([], ["--refine"]):
+        out = work / f"global-{len(refine)}.csv"
+        match = json.loads(run_cli("align-edges", ref, dev, anchors, 1, out,
+                                   "--max-rate-ppm", 1, *refine, "--portable-output"))["matching"]
+        assert match["trusted_pairs"] == 4 and match["inferred_pairs"] == 0
+        assert match["device"]["no_candidate"] == 1 and match["reference"]["no_candidate"] == 2
+        with out.open(encoding="utf8", newline="") as handle:
+            device = {float(r["device_time_s"]): r["pulse_id"] for r in csv.DictReader(handle)
+                      if r["source"] == "device"}
+        assert device[2] == "device-edge-3"
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="moonclocksync-oracle-") as temp_dir:
         work = Path(temp_dir).resolve()  # Expand Windows 8.3 aliases before invoking the CLI.
+        verify_rounding_and_inferred_edges(work)
         verify_joint_rounding(work)
         verify_extreme_fits_and_relay(work)
         verify_offset_precision(work)
@@ -816,7 +857,7 @@ def main() -> None:
         verify_saved_comparison(work)
         verify_phase_and_search(work)
         verify_sessions_and_continuity(work)
-    print("Oracle checks passed: 324 joint rounding cases, extreme OLS, 65 exact relay intervals, exact offset ranking, binary64 limits, cancellation, edge boundaries, examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, marker grids, cyclic drift, saved-model differences, phase search, sessions and continuity.")
+    print("Oracle checks passed: 162 remote conversions, global edge constraints, 324 joint rounding cases, extreme OLS, 65 exact relay intervals, exact offset ranking, binary64 limits, cancellation, edge boundaries, examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, marker grids, cyclic drift, saved-model differences, phase search, sessions and continuity.")
 
 
 if __name__ == "__main__":

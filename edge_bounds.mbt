@@ -190,7 +190,21 @@ fn chord_residual(
   // elapsed comparisons have error O(epsilon * reference span). Stay on
   // the float path away from both acceptance and refinement thresholds.
   let error = chord_error((r1 - r0).abs())
-  if (estimate - limit).abs() > error &&
+  // An apparently zero residual can also hide cancellation well inside
+  // the acceptance band. Handle exact translations cheaply with FastTwoSum.
+  if estimate == 0.0 {
+    let offset = first.0 - first.1
+    fn translated(p : (Double, Double)) -> Bool {
+      let (r, d) = p
+      r == d + offset &&
+      (if d.abs() >= offset.abs() { r - d == offset } else { r - offset == d })
+    }
+    if translated(first) && translated(last) && translated(point) {
+      return Some(0.0)
+    }
+  }
+  if estimate > error * 16.0 &&
+    (estimate - limit).abs() > error &&
     (estimate - limit * 0.25).abs() > error + limit * 1.0e-9 {
     return if estimate <= limit { Some(estimate) } else { None }
   }

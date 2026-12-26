@@ -442,3 +442,179 @@ test "two anchors and adjacent phases retain a one-second span mismatch at a lar
   }
   assert_true(adjacent_phases(rs, dev, 2.0, Some(1.0e-21)).is_empty())
 }
+
+///|
+test "inferred and promoted pairs respect distant trusted anchors" {
+  let d = EdgeTrace::from_pulse_times([0, 1, 2, 3, 4])
+  // Local prediction at device t=2 is 2.002. The decoy is closer to
+  // that chord than 2.0009, but cannot coexist with the first anchor.
+  let a = read_pulse_anchors("reference_pulse,device_pulse\n1,1\n2,2\n5,4\n6,5")
+  for decoy in [2.0029, 2.0022] {
+    let r = EdgeTrace::from_pulse_times([0, 1.002, 2.0009, decoy, 3.002, 4])
+    let search = probe_edges(
+      r,
+      d,
+      1,
+      anchor_error_ms=1,
+      required=a,
+      min_shared=5,
+    )
+    assert_eq(search.status, "unique")
+    assert_eq(search.witness.unwrap()[2].reference_pulse, 3)
+    for refine in [false, true] {
+      let result = match_edges_configured(r, d, a, 1, {
+        ..EdgeMatchingOptions::default(),
+        max_rate_ppm: Some(1),
+        refine,
+      })
+      assert_eq(result.report.inferred_pairs, 0)
+      assert_eq(result.report.device.no_candidate, 1)
+      assert_eq(result.report.reference.no_candidate, 2)
+      assert_eq(result.report.max_inferred_residual_ms, None)
+      assert_eq(result.device[2].pulse_id, "device-edge-3")
+    }
+  }
+}
+
+///|
+test "infeasible extrapolation is rejected at either end without losing the interior" {
+  let d = EdgeTrace::from_pulse_times([0.5, 1, 2, 3, 4, 5, 5.5])
+  let a = read_pulse_anchors("reference_pulse,device_pulse\n2,2\n3,3\n5,5\n6,6")
+  for sign in [-1.0, 1.0] {
+    let r = EdgeTrace::from_pulse_times([
+      0.5 + sign * 0.0022,
+      1 + sign * 0.002,
+      2 + sign * 0.002,
+      3 + sign * 0.001,
+      4,
+      5,
+      5.5 - sign * 0.0002,
+    ])
+    let result = match_edges_configured(r, d, a, 1, {
+      max_rate_ppm: Some(1),
+      refine: true,
+      extrapolate_s: 1.1,
+    })
+    assert_eq(result.report.extrapolated_pairs, 0)
+    assert_eq(result.report.inferred_pairs, 1)
+    assert_eq(result.report.reference.no_candidate, 2)
+    assert_eq(result.report.device.no_candidate, 2)
+    assert_eq(result.device[3].pulse_id, "edge-4")
+  }
+}
+
+///|
+test "remote origin does not erase a measurable edge residual" {
+  let d = EdgeTrace::from_pulse_times([-1.0e10, 0, 1024])
+  let r = EdgeTrace::from_pulse_times([-1.0e10, 0.0000005, 1024])
+  let a = read_pulse_anchors("reference_pulse,device_pulse\n1,1\n3,3")
+  let m = match_edges(r, d, a, 1)
+  assert_eq(m.report.inferred_pairs, 1)
+  assert_true(
+    (m.report.max_inferred_residual_ms.unwrap() - 0.0005).abs() < 1.0e-16,
+  )
+}
+
+///|
+test "individually feasible proposals can contradict one another across two intervals" {
+  // Each new pair is independently within 1.7 ms of every trusted offset.
+  // The proposals differ by 2.6 ms, exceeding their joint 2.003 ms budget.
+  let reference = EdgeTrace::from_pulse_times([
+    0.0004, 1.0013, 2.0004, 2.9996, 3.9987, 4.9996,
+  ])
+  let device = EdgeTrace::from_pulse_times([0, 1, 2, 3, 4, 5])
+  let anchors = read_pulse_anchors(
+    "reference_pulse,device_pulse\n1,1\n3,3\n4,4\n6,6",
+  )
+  let possible = probe_edges(
+    reference,
+    device,
+    1,
+    anchor_error_ms=1,
+    min_shared=5,
+    required=anchors,
+  )
+  assert_eq(possible.maximum_pairs, 5)
+  assert_eq(possible.maximum_count, 2)
+  let report = match_edges_configured(reference, device, anchors, 1, {
+      ..EdgeMatchingOptions::default(),
+      max_rate_ppm: Some(1),
+    }).report
+  assert_eq(report.inferred_pairs, 0)
+  assert_eq(report.reference.no_candidate, 2)
+  assert_eq(report.device.no_candidate, 2)
+}
+
+///|
+// Independent all-pairs definition, using sixteenth-second integer ticks.
+// Even after a contradiction, a later unrelated pair must remain untouched.
+test "global physical conflict sweep agrees with all pairs on 625 traces" {
+  let shifts = [-4, -2, 0, 1, 5]
+  let policy = EdgePolicy::new(62.5, {
+    ..EdgeMatchingOptions::default(),
+    max_rate_ppm: Some(125000),
+  })
+  for pattern in 0..<625 {
+    let mut bits = pattern
+    let offsets = [0]
+    for _ in 0..<4 {
+      offsets.push(shifts[bits % 5])
+      bits /= 5
+    }
+    let r = MatchSide::new(
+      Array::makei(5, i => i.to_double() + offsets[i].to_double() / 16),
+    )
+    let d = MatchSide::new(Array::makei(5, i => i.to_double()))
+    let conflict = Array::make(5, false)
+    for i in 0..<5 {
+      set_pair(r, d, i, i)
+      for j in 0..<i {
+        if (offsets[i] - offsets[j]).abs() > 2 + 2 * (i - j) {
+          conflict[i] = true
+          conflict[j] = true
+        }
+      }
+    }
+    let actual = Array::make(5, false)
+    mark_edge_conflicts(r, d, policy, 125000, actual)
+    assert_eq(actual, conflict)
+  }
+}
+
+///|
+test "a rounded span cannot invalidate physically feasible trusted anchors" {
+  // At 1e18 the elapsed spans round to adjacent doubles 128 seconds apart,
+  // yet the exact span difference is two seconds within the 3 s allowance.
+  let reference = EdgeTrace::from_pulse_times([-1.0e18, 65])
+  let device = EdgeTrace::from_pulse_times([-1.0e18, 63])
+  let anchors = read_pulse_anchors("reference_pulse,device_pulse\n1,1\n2,2")
+  let probe = probe_edges(
+    reference,
+    device,
+    1.0e-12,
+    min_shared=2,
+    anchor_error_ms=1000,
+    required=anchors,
+  )
+  assert_eq(probe.status, "unique")
+  let matched = match_edges_configured(reference, device, anchors, 1000, {
+    ..EdgeMatchingOptions::default(),
+    max_rate_ppm: Some(1.0e-12),
+  })
+  assert_eq(matched.report.trusted_pairs, 2)
+}
+
+///|
+test "physical conflict checks reject an unordered internal proposal" {
+  let r = MatchSide::new([0, 1])
+  let d = MatchSide::new([0, 1])
+  set_pair(r, d, 0, 1)
+  set_pair(r, d, 1, 0)
+  let p = EdgePolicy::new(1, {
+    ..EdgeMatchingOptions::default(),
+    max_rate_ppm: Some(1),
+  })
+  assert_true(
+    fails_clock_error(() => mark_edge_conflicts(r, d, p, 1, [false, false])),
+  )
+}

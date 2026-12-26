@@ -20,14 +20,14 @@ moon run --target js cmd/main -- sync PLC examples/sync-marks.csv examples/sync-
 
 ### 一次导出百万条事件
 
-使用 0.14.0 源码，在项目根目录执行以下命令。`--summary` 逐块读取事件，报告只保留数量、最坏事件和诊断。CSV 仍含所有事件。请为两个输出使用新路径。
+使用 0.14.0 或更高版本的源码，在项目根目录执行以下命令。`--summary` 逐块读取事件，报告只保留数量、最坏事件和诊断。CSV 仍含所有事件。请为两个输出使用新路径。
 
 ```sh
 moon run --target js cmd/main -- sync PLC examples/sync-marks.csv examples/sync-events.csv batch.csv --summary --receipt --max-rate-ppm 50 --anchor-error-ms 0.05 --max-error-ms 1 > batch.json
 moon run --target js cmd/main -- verify-receipt batch.json batch.csv
 ```
 
-此模式和 `SyncPolicy` 支持 32 台设备、2,048 条标记和 1,000,000 条事件。为保证整批排序和校验，内存随事件数增长。[三设备回放](docs/三设备回放.md)对两次公开录制做了 4,710 次留出比较。参考[本版验收与性能数据](docs/0.14.0验收.md)和 [MoonBit 示例](examples/sync/main.mbt)。
+此模式和 `SyncPolicy` 支持 32 台设备、2,048 条标记和 1,000,000 条事件。为保证整批排序和校验，内存随事件数增长。[三设备回放](docs/三设备回放.md)对两次公开录制做了 4,710 次留出比较。参考[0.14.0 验收与性能数据](docs/0.14.0验收.md)和 [MoonBit 示例](examples/sync/main.mbt)。
 
 ## 三台设备间的延迟能否达标
 
@@ -139,7 +139,7 @@ moon run --target js cmd/main -- apply examples/nominal-model.json examples/meas
 | `diff` | 新时间比旧时间早 4 ms，`newly_passed` 为 1。退出码取决于新模型的整体验收。 |
 | `apply --strict` | 逐行验证 [3 条新数据](examples/measurements.csv)，通过后才写出 `checked.csv`。换用 `examples/device.csv` 会返回 4，因为 60 s 和 70 s 的两行位于 40 s 的标记缺口内，无法保证 1 ms 精度。 |
 
-`--events` 指定需要验收的普通事件，默认从验收设备文件取。`apply --strict` 检查所有要转换的行，包括带脉冲 ID 的行。独立性需要使用者核实。提供 `--training` 时，工具可发现复用编号、时间或原始时钟跳变。只有保存的模型时，报告明确标记 `training_checked: false`。如果完整报告已记录训练复用或合并时序冲突，须补上原始训练日志复核。多会话报告可用 `audit` 整体验收，用 `--session ID` 选择单段解释或对比。
+`--events` 指定需要验收的普通事件，默认从验收设备文件取。`apply --strict` 检查所有要转换的行，包括带脉冲 ID 的行。独立性需要使用者核实。提供 `--training` 时，工具可发现复用编号、时间或原始时钟跳变。只有保存的模型时，报告明确标记 `training_checked: false`。如果完整报告已记录训练复用或合并时序冲突，须补上原始训练日志复核。若同一文件同时包含会话列表和单独的模型，工具拒绝读取，避免误用其他会话的校准结果。多会话报告可用 `audit` 整体验收，用 `--session ID` 选择单段解释或对比。
 
 ### 出现证据不足时如何处理
 
@@ -407,7 +407,7 @@ moon run --target js cmd/main -- align-edges examples/edge-reference.csv example
 
 锚点文件包含 `reference_pulse` 和 `device_pulse` 两列，填写至少两组已确认来自同一物理事件的脉冲序号。序号从 1 开始，只计脉冲行。两列均须严格递增。上面命令中的 `5` 是基准时钟上的配对容差，单位为毫秒。
 
-指定速率上限后，所有可信锚点必须能同时满足该上限和配对容差。工具用相邻锚点在各自区间内估算时钟关系，只有参考端和设备端互为唯一候选时才分配共同 ID。锚点范围以外的脉冲、区间内无候选的脉冲和存在候选冲突的脉冲分别计数。这些记录仍保留在时间轴里，使用带设备侧前缀的 ID。配对报告中的最大残差是相对于锚点估算的偏差，可以用来检查匹配容差。校准精度另由校准报告和留出测试衡量。规则脉冲可能因时钟漂移产生周期错位，宜在整个待配对区间布置可靠锚点，并按采集抖动选取容差。
+指定速率上限后，所有可信锚点必须能同时满足该上限和配对容差。自 0.14.1 起，每轮推断和外推也检查整组约束。与任一锚点冲突的推断不会获配共同 ID。同一轮两项推断互相矛盾时，两项都暂不采用。工具用相邻锚点在各自区间内估算时钟关系，只有参考端和设备端互为唯一候选时才分配共同 ID。锚点范围以外的脉冲、区间内无候选的脉冲和存在候选冲突的脉冲分别计数。这些记录仍保留在时间轴里，使用带设备侧前缀的 ID。配对报告中的最大残差是相对于锚点估算的偏差，可以用来检查匹配容差。校准精度另由校准报告和留出测试衡量。规则脉冲可能因时钟漂移产生周期错位，宜在整个待配对区间布置可靠锚点，并按采集抖动选取容差。
 
 `align-edges` 至少需要三对脉冲，成功后同时输出 `matching` 和 `calibration` 两部分 JSON。可以在输出路径后加 `--piecewise` 或 `--auto`。如果当前配对太少，`match-edges` 仍会输出配对诊断。
 

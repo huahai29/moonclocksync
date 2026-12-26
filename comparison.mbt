@@ -67,7 +67,7 @@ pub fn diff_models(
   let mut newly_exceeded = 0
   let mut newly_insufficient = 0
   let mut moved = 0
-  let mut largest_shift = None
+  let mut largest_shift : EventChange? = None
   let mut max_abs_shift_ms = 0.0
   let changes = []
   for i, before in left.events.iter2() {
@@ -87,8 +87,18 @@ pub fn diff_models(
         Insufficient => newly_insufficient += 1
       }
     }
-    if (changed && changes.length() < max_changes) ||
-      shift_ms.abs() > max_abs_shift_ms {
+    let larger = shift_ms.abs() > max_abs_shift_ms ||
+      (
+        shift_ms.abs() == max_abs_shift_ms &&
+        largest_shift is Some(prior) &&
+        farther(
+          after.aligned_time_s,
+          before.aligned_time_s,
+          prior.current_s,
+          prior.previous_s,
+        )
+      )
+    if (changed && changes.length() < max_changes) || larger {
       let change : EventChange = {
         number: before.number,
         label: before.label,
@@ -101,7 +111,7 @@ pub fn diff_models(
         previous_worst_ms: before.bounds.map(b => b.worst_error_ms),
         current_worst_ms: after.bounds.map(b => b.worst_error_ms),
       }
-      if shift_ms.abs() > max_abs_shift_ms {
+      if larger {
         max_abs_shift_ms = shift_ms.abs()
         largest_shift = Some(change)
       }

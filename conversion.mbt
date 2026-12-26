@@ -1,10 +1,31 @@
 ///|
-// An affine conversion is monotone in x, but cancellation against the
-// output origin can erase *all* the significant digits near zero. Replay
-// that interval as a rational. The fixed switch interval is in OUTPUT
-// coordinates: clipping to it prevents a reversal at either handoff.
-// With extreme origins even the subtraction can overflow. In that case
-// evaluate the whole branch exactly, independent of the queried x.
+// Error-free FastTwoSum, with the larger operand first.
+fn sum_tail(a : Double, b : Double, rounded : Double) -> Double {
+  if a.abs() >= b.abs() {
+    b - (rounded - a)
+  } else {
+    a - (rounded - b)
+  }
+}
+
+///|
+// Dekker's split. The caller bounds both operands and their product
+// so the splitter stays finite and the product tails are representable.
+fn product_tail(a : Double, b : Double, rounded : Double) -> Double {
+  let p = 134217729.0 * a
+  let q = 134217729.0 * b
+  let ah = p - (p - a)
+  let bh = q - (q - b)
+  let al = a - ah
+  let bl = b - bh
+  ah * bh - rounded + al * bh + ah * bl + al * bl
+}
+
+///|
+// Preserve the low bits of every intermediate, including x - x0.
+// Only return a compensated value when the entire rounding error interval
+// rounds to the same Double. Otherwise replay the original ratio exactly.
+// Both paths round the same affine map, so switching cannot reverse time.
 fn map_clock(
   x : Double,
   x0 : Double,
@@ -27,13 +48,34 @@ fn map_clock(
   }
   let dx = x - x0
   let scaled = if inverse { dx / rate } else { dx * rate }
-  let result = y0 + scaled + correction
-  let scale = y0.abs().max(correction.abs())
-  let boundary = scale / 64.0
-  let extreme = x0.abs().max(scale) >= 1.0e290 ||
-    (scale > 0.0 && scale < 1.0e-290)
-  if !extreme && result.abs() > boundary {
-    return result
+  let base = y0 + scaled
+  let result = base + correction
+  if result.is_finite() &&
+    dx.abs() >= 1.0e-140 &&
+    dx.abs() <= 1.0e140 &&
+    rate >= 1.0e-140 &&
+    rate <= 1.0e140 {
+    let delta_tail = sum_tail(x, -x0, dx)
+    let scaling_tail = if inverse {
+      let product = scaled * rate
+      (dx - product - product_tail(scaled, rate, product) + delta_tail) / rate
+    } else {
+      product_tail(dx, rate, scaled) + delta_tail * rate
+    }
+    let tail = scaling_tail +
+      sum_tail(y0, scaled, base) +
+      sum_tail(base, correction, result)
+    // Every residual is at most a few epsilons of the largest term.
+    // Allow 32 eps^2 for accumulating them and rounding the two endpoints.
+    let error = scaled.abs().max(y0.abs()).max(correction.abs()) *
+      (32.0 * DOUBLE_EPSILON * DOUBLE_EPSILON)
+    let lo = result + (tail - error)
+    let hi = result + (tail + error)
+    if lo == hi {
+      return lo
+    }
+  } else if dx == 0.0 {
+    return y0 + correction
   }
   let bits = clock_precision(x)
     .max(clock_precision(x0))
@@ -43,15 +85,10 @@ fn map_clock(
   let delta = ticks(x, bits) - ticks(x0, bits)
   let offset = ticks(y0, bits) + ticks(correction, bits)
   let k = ticks(rate, bits)
-  let exact = if inverse {
+  if inverse {
     nearest_ratio((delta << bits) + offset * k, k << bits)
   } else {
     nearest_ratio((offset << bits) + delta * k, 1N << (bits * 2))
-  }
-  if extreme {
-    exact
-  } else {
-    exact.clamp(min=-boundary, max=boundary)
   }
 }
 

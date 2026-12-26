@@ -195,10 +195,6 @@ fn exterior_pairs(
   first_pair : Pair,
   last_pair : Pair,
 ) -> (Array[Pair], Array[Pair]) {
-  let first = first_pair.device_s
-  let last = last_pair.device_s
-  let first_ref = first_pair.reference_s
-  let last_ref = last_pair.reference_s
   let before_pairs : Array[Pair] = []
   let after_pairs : Array[Pair] = []
   // Merge the sorted subsequence back into the observations. Three consecutive
@@ -211,18 +207,23 @@ fn exterior_pairs(
     if usable {
       kept += 1
     }
-    if pair.reference_s >= first_ref && pair.reference_s <= last_ref {
+    // Keep the same tie order as the holdout split. A retained test
+    // observation equal to or behind the boundary on either clock must
+    // reach walk_outward, where it stops the walk rather than vanishing.
+    let before = compare_pairs(pair, first_pair) < 0
+    if !before && compare_pairs(pair, last_pair) <= 0 {
       skipped = 0
-    } else if usable && pair.device_s < first && pair.reference_s < first_ref {
-      before_pairs.push(pair)
-      skipped = 0
-    } else if usable && pair.device_s > last && pair.reference_s > last_ref {
-      after_pairs.push(pair)
+    } else if usable {
+      if before {
+        before_pairs.push(pair)
+      } else {
+        after_pairs.push(pair)
+      }
       skipped = 0
     } else {
       skipped += 1
       if skipped == 3 {
-        if pair.reference_s < first_ref {
+        if before {
           before_pairs.clear()
         } else {
           break

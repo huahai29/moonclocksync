@@ -65,24 +65,33 @@ fn combine_breaks(a : Int32?, b : Int32?) -> Int32? {
 }
 
 ///|
+// History can accompany the model directly or sit in its audit object.
+// A zero counter in one layer must never cancel a warning in another.
+fn training_history(
+  fields : Map[String, Json],
+  raw : Int32?,
+) -> (Int32?, Bool) raise ClockError {
+  let strict = break_count(
+    fields.get("training_continuity"),
+    "training_continuity.breaks",
+  )
+  let previous = match fields.get("reported_training_breaks") {
+    None => None
+    Some(n) => Some(json_count(n, "reported_training_breaks"))
+  }
+  let count = combine_breaks(raw, combine_breaks(strict, previous))
+  (count, needs_training_check(fields.get("reasons"), count.unwrap_or(0) > 0))
+}
+
+///|
 fn audit_history(fields : Map[String, Json]) -> (Int32?, Bool) raise ClockError {
   let raw = break_count(fields.get("continuity"), "continuity.breaks")
+  let (count, recheck) = training_history(fields, raw)
   match fields.get("audit") {
-    None => (raw, false)
+    None => (count, recheck)
     Some(Object(check)) => {
-      let strict = break_count(
-        check.get("training_continuity"),
-        "audit.training_continuity.breaks",
-      )
-      let previous = match check.get("reported_training_breaks") {
-        None => None
-        Some(n) => Some(json_count(n, "audit.reported_training_breaks"))
-      }
-      let count = combine_breaks(raw, combine_breaks(strict, previous))
-      (
-        count,
-        needs_training_check(check.get("reasons"), count.unwrap_or(0) > 0),
-      )
+      let (combined, required) = training_history(check, count)
+      (combined, recheck || required)
     }
     _ => raise InvalidInput("audit", "Expected an audit object")
   }
@@ -107,25 +116,62 @@ pub fn read_audit_source(value : Json) -> AuditSource raise ClockError {
 }
 
 ///|
+// A named audit or calibration belongs to exactly one session. Older
+// reports may omit that name, but an explicit name must agree with the row.
+fn check_session_owner(
+  fields : Map[String, Json],
+  id : String,
+) -> Unit raise ClockError {
+  fn check(label : Json?) -> Unit raise ClockError {
+    if label is Some(value) {
+      guard value is String(name) && name.trim() == id[:] else {
+        raise InvalidInput(
+          "session_id",
+          "Saved history does not belong to session \{id}",
+        )
+      }
+    }
+  }
+  check(fields.get("session_id"))
+  if fields.get("audit") is Some(Object(checks)) {
+    check(checks.get("session_id"))
+  }
+}
+
+///|
 pub fn read_session_sources(
   value : Json,
 ) -> Map[String, AuditSource] raise ClockError {
   guard value is Object(fields) &&
     fields.get("sessions") is Some(Array(sessions)) &&
-    !sessions.is_empty() else {
-    raise InvalidInput("sessions", "Expected a nonempty session report")
+    !sessions.is_empty() &&
+    !fields.contains("model") &&
+    !fields.contains("calibration") &&
+    !has_affine_fields(fields) else {
+    raise InvalidInput(
+      "sessions", "Expected a nonempty session report without a competing model",
+    )
+  }
+  // A warning outside the session list cannot be attributed safely.
+  let (breaks, recheck) = audit_history(fields)
+  guard breaks.unwrap_or(0) == 0 && !recheck else {
+    raise InvalidInput(
+      "sessions", "Training warnings must identify their session",
+    )
   }
   let out : Map[String, AuditSource] = Map([])
   for item in sessions {
     guard item is Object(row) &&
       row.get("session_id") is Some(String(name)) &&
-      row.get("calibration") is Some(Object(_)) else {
+      row.get("calibration") is Some(Object(calibration)) else {
       raise InvalidInput("sessions", "Expected session_id and calibration")
     }
     let id = session_key(name, "session_id")
     guard !out.contains(id) else {
       raise InvalidInput("session_id", "Duplicate session: \{id}")
     }
+    check_session_owner(row, id)
+    check_session_owner(calibration, id)
     out.set(id, read_audit_source(item))
   }
   out

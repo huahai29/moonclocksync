@@ -132,6 +132,18 @@ fn MatchInterval::rate_ppm(self : MatchInterval) -> Double? {
 }
 
 ///|
+// Trusted anchors and inferred pairs use the same closed numerical margin.
+fn EdgePolicy::joint_limits(
+  self : EdgePolicy,
+  ppm : Double,
+) -> (Double, Double) {
+  let noise = (self.tolerance_ms + self.tolerance_ms * 1.0e-9).min(
+    0x7fefffffffffffffUL.reinterpret_as_double(),
+  )
+  (ppm + ppm * 1.0e-9, noise)
+}
+
+///|
 fn trusted_intervals(
   reference : MatchSide,
   device : MatchSide,
@@ -162,8 +174,11 @@ fn trusted_intervals(
       let area = bracket(reference, device, anchors[i - 1], anchor)
       if policy.bound is Some(limit) {
         let max_difference = area.d_span * limit + 2.0 * policy.tolerance_s
+        // Spans can round to opposite sides of the same midpoint. Reject
+        // only clear failures here. The exact joint check decides the rest.
+        let rounding = chord_error(area.r_span.max(area.d_span))
         guard (area.r_span - area.d_span).abs() <=
-          inclusive_limit(max_difference, area.r_span.max(area.d_span)) else {
+          max_difference + max_difference * 1.0e-9 + rounding else {
           raise InvalidInput(
             "anchors",
             "Trusted interval \{i} exceeds the supplied clock rate bound",
@@ -188,10 +203,8 @@ fn trusted_intervals(
       reference_s: reference.times[a.reference_pulse - 1],
       device_s: device.times[a.device_pulse - 1],
     })
-    let noise = (policy.tolerance_ms + policy.tolerance_ms * 1.0e-9).min(
-      0x7fefffffffffffffUL.reinterpret_as_double(),
-    )
-    guard consistent_markers(points, ppm + ppm * 1.0e-9, noise) else {
+    let (rate, noise) = policy.joint_limits(ppm)
+    guard consistent_markers(points, rate, noise) else {
       raise InvalidInput(
         "anchors", "Trusted anchors are jointly inconsistent with the supplied clock rate bound",
       )
@@ -214,13 +227,7 @@ fn refine_matches(
   let mut current_dev = device
   let mut current_promoted : Array[PulseAnchor] = []
   let mut current_inferred = run_intervals(
-    current_ref,
-    current_dev,
-    current_anchors,
-    policy.tolerance_s,
-    policy.bound,
-    current_promoted,
-    policy.options.refine,
+    current_ref, current_dev, current_anchors, policy, current_promoted,
   )
   let mut promoted_total = 0
   let mut promoted_max_residual = 0.0
@@ -246,13 +253,7 @@ fn refine_matches(
     next_anchors.sort_by_key(anchor => anchor.reference_pulse)
     let next_promoted : Array[PulseAnchor] = []
     let next_inferred = run_intervals(
-      next_ref,
-      next_dev,
-      next_anchors,
-      policy.tolerance_s,
-      policy.bound,
-      next_promoted,
-      true,
+      next_ref, next_dev, next_anchors, policy, next_promoted,
     )
     let next_promoted_total = promoted_total + current_promoted.length()
     let next_promoted_max_residual = promoted_max_residual.max(
@@ -332,15 +333,7 @@ pub fn match_edges_configured(
   let interior_count = inferred.count
   let (outside_reference, outside_device) = if policy.bound is Some(limit) &&
     options.extrapolate_s > 0.0 {
-    extend_matching(
-      ref_side,
-      dev_side,
-      anchors,
-      policy.tolerance_s,
-      limit,
-      options.extrapolate_s,
-      inferred,
-    )
+    extend_matching(ref_side, dev_side, anchors, policy, limit, inferred)
   } else {
     (
       first.reference_pulse -

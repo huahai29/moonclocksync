@@ -36,7 +36,9 @@ fn screening_cutoff(
   let mad = median_in_place(
     finite_deviations.map(value => (value - center).abs()),
   )
-  let limit = (options.mad_multiplier * 1.4826 * mad).max(
+  // Apply the normal-consistency factor last. Multiplying the user
+  // multiplier by it first can overflow even for zero or tiny MAD.
+  let limit = (options.mad_multiplier * mad * 1.4826).max(
     options.outlier_floor_ms / 1_000.0,
   )
   guard (limit * 1_000.0).is_finite() else {

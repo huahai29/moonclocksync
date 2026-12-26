@@ -148,13 +148,15 @@ fn SyncPolicy::prepare(
     repair_candidates: [],
     events: [],
   }
+  let graph = reference_graph(marks, reference, u)
   if broken {
+    graph.mark_isolated(reference, devices)
     return (result, None)
   }
-  let graph = reference_graph(marks, reference, u)
   let h = match graph.potentials() {
     Feasible(h) => h
     Inconsistent(cycle) => {
+      graph.mark_isolated(reference, devices)
       let conflict = cycle.map(i => graph.nodes[i])
       let candidates = removable_clocks(marks, reference, conflict, u)
       return (

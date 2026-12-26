@@ -37,6 +37,9 @@ priv struct CandidateWindow {
 
 ///|
 priv struct InferredPairs {
+  // Reference index and residual for this pass only. Trusted and previously
+  // committed pairs have no pending entry, so a later pass cannot drop them.
+  pending : Array[(Int32, Double)?]
   mut count : Int32
   mut max_residual_s : Double
   mut promoted_residual_s : Double
@@ -139,8 +142,6 @@ fn match_interval(
   tolerance : Double,
   bound : Double?,
   inferred : InferredPairs,
-  promote : Array[PulseAnchor],
-  promote_refined : Bool,
 ) -> Unit raise ClockError {
   if area.r_begin == area.r_end || area.d_begin == area.d_end {
     reference.no_candidate += area.r_active_end - area.r_active_begin
@@ -164,14 +165,7 @@ fn match_interval(
       let r = window.first
       if d_active && window.residual_s is Some(residual) {
         set_pair(reference, device, r, d)
-        inferred.count += 1
-        inferred.max_residual_s = inferred.max_residual_s.max(residual)
-        if promote_refined && residual <= tolerance * 0.25 {
-          promote.push({ reference_pulse: r + 1, device_pulse: d + 1, })
-          inferred.promoted_residual_s = inferred.promoted_residual_s.max(
-            residual,
-          )
-        }
+        inferred.pending[d] = Some((r, residual))
       } else {
         if d_active {
           device.no_candidate += 1
@@ -235,12 +229,15 @@ fn run_intervals(
   reference : MatchSide,
   device : MatchSide,
   anchors : Array[PulseAnchor],
-  tolerance : Double,
-  bound : Double?,
+  policy : EdgePolicy,
   promote : Array[PulseAnchor],
-  refine : Bool,
 ) -> InferredPairs raise ClockError {
-  let inferred = { count: 0, max_residual_s: 0.0, promoted_residual_s: 0.0, }
+  let inferred = {
+    pending: Array::make(device.times.length(), None),
+    count: 0,
+    max_residual_s: 0.0,
+    promoted_residual_s: 0.0,
+  }
   for i, anchor in anchors.iter2() {
     set_pair(
       reference,
@@ -251,10 +248,25 @@ fn run_intervals(
     if i > 0 {
       let area = bracket(reference, device, anchors[i - 1], anchor)
       match_interval(
-        reference, device, area, tolerance, bound, inferred, promote, refine,
+        reference,
+        device,
+        area,
+        policy.tolerance_s,
+        policy.bound,
+        inferred,
       )
     }
   }
+  inferred.finish(
+    reference,
+    device,
+    policy,
+    if policy.options.refine {
+      Some(promote)
+    } else {
+      None
+    },
+  )
   inferred
 }
 
@@ -268,5 +280,102 @@ fn MatchSide::counts(
     outside_anchor_span,
     no_candidate: self.no_candidate,
     ambiguous: self.ambiguous,
+  }
+}
+
+///|
+// Each observation bounds the possible clock offset. For a shared rate
+// bound, pairwise compatibility of ALL such intervals is necessary and
+// sufficient: their lower cones have a common Lipschitz upper envelope.
+// Carry the greatest lower and smallest upper bound from earlier samples,
+// even when they cross. Checking them separately identifies exactly which
+// later samples conflict with at least one earlier sample. The reverse
+// sweep flags the opposite endpoint without choosing a winner by order.
+fn mark_edge_conflicts(
+  reference : MatchSide,
+  device : MatchSide,
+  policy : EdgePolicy,
+  ppm : Double,
+  rejected : Array[Bool],
+) -> Unit raise ClockError {
+  let pairs = matched_indices(reference, device)
+  guard !pairs.is_empty() else {
+    raise CalibrationError("Invalid pulse order in edge proposal")
+  }
+  let mut bits = 0
+  let mut constant = true
+  let origin = reference.times[pairs[0].reference_pulse - 1] -
+    device.times[pairs[0].device_pulse - 1]
+  for a in pairs {
+    let r = reference.times[a.reference_pulse - 1]
+    let d = device.times[a.device_pulse - 1]
+    bits = bits.max(clock_precision(r)).max(clock_precision(d))
+    // A single common offset certifies this whole pass. Leave ample
+    // room for subtraction and unit conversion roundoff on this shortcut.
+    let offset = r - d
+    if !((offset - origin).abs() + offset.abs() * DOUBLE_EPSILON <
+      policy.tolerance_s * 0.5) {
+      constant = false
+    }
+  }
+  if constant {
+    return
+  }
+  let (rate, noise) = policy.joint_limits(ppm)
+  let u = ClockUnits::new(bits, rate, noise, 0.0)
+  let n = pairs.length()
+  for reverse in [false, true] {
+    let mut last = 0.0
+    let mut previous : OffsetBand? = None
+    for i in 0..<n {
+      let a = pairs[if reverse { n - i - 1 } else { i }]
+      let d = device.times[a.device_pulse - 1]
+      let observed = u.observed(d, reference.times[a.reference_pulse - 1])
+      let band = if previous is Some(old) {
+        let prior = old.expand(u.spread(last, d))
+        if observed.lower > prior.upper || observed.upper < prior.lower {
+          rejected[a.device_pulse - 1] = true
+        }
+        prior.intersect(observed)
+      } else {
+        observed
+      }
+      previous = Some(band)
+      last = d
+    }
+  }
+}
+
+///|
+// Recheck the whole proposal before promotion or export. Clearing a
+// rejected match must also undo both labels and both diagnostic counts.
+fn InferredPairs::finish(
+  self : InferredPairs,
+  reference : MatchSide,
+  device : MatchSide,
+  policy : EdgePolicy,
+  promote : Array[PulseAnchor]?,
+) -> Unit raise ClockError {
+  let rejected = Array::make(self.pending.length(), false)
+  if policy.options.max_rate_ppm is Some(ppm) {
+    mark_edge_conflicts(reference, device, policy, ppm, rejected)
+  }
+  for d, pending in self.pending.iter2() {
+    if pending is Some((r, residual)) {
+      self.pending[d] = None
+      if rejected[d] {
+        reference.ids[r] = ""
+        device.ids[d] = ""
+        reference.no_candidate += 1
+        device.no_candidate += 1
+        continue
+      }
+      self.count += 1
+      self.max_residual_s = self.max_residual_s.max(residual)
+      if promote is Some(next) && residual <= policy.tolerance_s * 0.25 {
+        next.push({ reference_pulse: r + 1, device_pulse: d + 1, })
+        self.promoted_residual_s = self.promoted_residual_s.max(residual)
+      }
+    }
   }
 }

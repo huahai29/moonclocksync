@@ -183,11 +183,12 @@ fn extend_matching(
   reference : MatchSide,
   device : MatchSide,
   trusted : Array[PulseAnchor],
-  tolerance : Double,
+  policy : EdgePolicy,
   bound : Double,
-  horizon : Double,
   inferred : InferredPairs,
 ) -> (Int32, Int32) raise ClockError {
+  let tolerance = policy.tolerance_s
+  let horizon = policy.options.extrapolate_s
   let first = trusted[0]
   let index = trusted.length() - 1
   let last = trusted[index]
@@ -200,17 +201,9 @@ fn extend_matching(
     reference, device, last, ending, tolerance, bound, horizon,
   )
   for area in [before, after] {
-    match_interval(
-      reference,
-      device,
-      area,
-      tolerance,
-      Some(bound),
-      inferred,
-      [],
-      false,
-    )
+    match_interval(reference, device, area, tolerance, Some(bound), inferred)
   }
+  inferred.finish(reference, device, policy, None)
   (
     before.r_active_begin + reference.times.length() - after.r_active_end,
     before.d_active_begin + device.times.length() - after.d_active_end,

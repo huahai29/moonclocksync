@@ -159,3 +159,70 @@ test "reject malformed joint inputs and session mixing" {
     }),
   )
 }
+
+///|
+test "reference resets invalidate cross-segment rates but keep local evidence" {
+  let marks = [
+    clock_mark("D", "p", 10),
+    clock_mark("R", "p", 10),
+    clock_mark("D", "q", 11),
+    clock_mark("D", "r", 13),
+    clock_mark("R", "q", 0),
+    clock_mark("R", "r", 2),
+    clock_mark("C", "q", 1),
+    clock_mark("C", "r", 3),
+    clock_mark("U", "none", 1),
+  ]
+  let r = sync_clocks(marks, [ce("D", 1)], "R", 0, 1)
+  assert_eq(r.reason, "clock_discontinuity")
+  assert_eq(r.faults.length(), 1)
+  assert_eq(r.faults[0].clock, "R")
+  assert_eq(r.devices[0].diagnosis, "direct")
+  assert_eq(r.devices[0].correction_ppm, None)
+  assert_eq(r.devices[2].correction_ppm, Some(0.0))
+  assert_eq(r.devices[3].diagnosis, "disconnected")
+  marks[3] = clock_mark("D", "r", 14)
+  let conflict = sync_clocks(marks, [ce("D", 1)], "R", 0, 1)
+  assert_eq(conflict.faults.length(), 2)
+  // Only one interval remains after the reset, so there is no evidence
+  // to distinguish a single step from a persistent rate error.
+  assert_eq(conflict.devices[0].diagnosis, "rate_conflict")
+  assert_eq(conflict.faults[0].from_pulse, "q")
+  assert_eq(conflict.faults[0].to_pulse, "r")
+}
+
+///|
+test "disconnected components are not relays during a contradiction" {
+  let marks = [
+    clock_mark("R", "p", 0),
+    clock_mark("R", "q", 1),
+    clock_mark("D", "p", 0),
+    clock_mark("D", "q", 2),
+    clock_mark("D", "r", 3),
+    clock_mark("C", "z", 0),
+    clock_mark("B", "z", 0),
+    clock_mark("A", "r", 0),
+  ]
+  let r = sync_clocks(marks, [ce("D", 1)], "R", 0, 1)
+  assert_eq(r.reason, "inconsistent_clocks")
+  assert_eq(r.devices[2].diagnosis, "disconnected")
+  assert_eq(r.devices[3].diagnosis, "disconnected")
+  assert_eq(r.devices[4].diagnosis, "relay")
+  assert_true(r.events.is_empty())
+}
+
+///|
+test "a fault too large for milliseconds keeps the conflict and omits its excess" {
+  let marks = [
+    clock_mark("R", "p", 1),
+    clock_mark("R", "q", 2),
+    clock_mark("D", "p", 1),
+    clock_mark("D", "q", 1.0e308),
+  ]
+  let r = sync_clocks(marks, [ce("D", 1)], "R", 0, 1)
+  assert_eq(r.reason, "inconsistent_clocks")
+  assert_eq(r.faults[0].reason, "device_ahead")
+  assert_eq(r.faults[0].excess_ms, None)
+  assert_true(!r.conflict.is_empty())
+  assert_true(!Json(r).stringify().contains("excess_ms"))
+}

@@ -14,12 +14,10 @@ pub struct PhaseAlternative {
 pub extend PhaseAlternative with ToJson::{to_json}
 
 ///|
-fn adjacent_phases(
+fn matched_indices(
   reference : MatchSide,
   device : MatchSide,
-  tolerance_s : Double,
-  bound : Double?,
-) -> Array[PhaseAlternative] raise ClockError {
+) -> Array[PulseAnchor] {
   let pairs : Array[PulseAnchor] = []
   let mut r = 0
   for d, id in device.ids.iter2() {
@@ -35,6 +33,17 @@ fn adjacent_phases(
     pairs.push({ reference_pulse: r + 1, device_pulse: d + 1, })
     r += 1
   }
+  pairs
+}
+
+///|
+fn adjacent_phases(
+  reference : MatchSide,
+  device : MatchSide,
+  tolerance_s : Double,
+  bound : Double?,
+) -> Array[PhaseAlternative] raise ClockError {
+  let pairs = matched_indices(reference, device)
   let alternatives = []
   for shift in [-1, 1] {
     let moved : Array[PulseAnchor] = []

@@ -32,10 +32,10 @@ pub extend ClockFault with ToJson::{to_json}
 fn clock_health(
   rows : Array[ClockMark],
   reference : String,
-  times : Map[String, Double],
+  times : Map[String, (Double, Int32)],
   u : ClockUnits,
   faults : Array[ClockFault],
-) -> (ClockHealth, Bool) raise ClockError {
+) -> (ClockHealth, Bool) {
   let clock = rows[0].clock
   let common = rows.filter(m => times.contains(m.pulse_id))
   let mut diagnosis = if clock == reference {
@@ -82,24 +82,35 @@ fn clock_health(
   let mut correction = None
   if !broken && clock != reference && common.length() >= 2 {
     fn delta(a : ClockMark, b : ClockMark) -> @bigint.BigInt {
-      u.micros(times[b.pulse_id]) -
-      u.micros(times[a.pulse_id]) -
+      u.micros(times[b.pulse_id].0) -
+      u.micros(times[a.pulse_id].0) -
       (u.micros(b.time_s) - u.micros(a.time_s))
     }
     let first = common[0]
     let last = common[common.length() - 1]
-    let rate = nearest_ratio(
-      delta(first, last) * 1000000N,
-      u.micros(last.time_s) - u.micros(first.time_s),
-    )
-    if rate.is_finite() {
-      correction = Some(rate)
+    // Keep local fault evidence within a continuous reference segment.
+    // A reset can be visible on the reference alone, between common marks.
+    fn same_segment(i : Int32, j : Int32) -> Bool {
+      times[common[i].pulse_id].1 == times[common[j].pulse_id].1
+    }
+    let segment = times[first.pulse_id].1
+    if common.iter().all(m => times[m.pulse_id].1 == segment) {
+      let rate = nearest_ratio(
+        delta(first, last) * 1000000N,
+        u.micros(last.time_s) - u.micros(first.time_s),
+      )
+      if rate.is_finite() {
+        correction = Some(rate)
+      }
     }
     let mut prev = 0
     let mut prev_sign = false
     for i in 1..<common.length() {
       let a = common[i - 1]
       let b = common[i]
+      if !same_segment(i - 1, i) {
+        continue
+      }
       let residual = delta(a, b)
       // Both devices have two independently noisy pulse readings.
       let excess = residual.abs() - u.spread(a.time_s, b.time_s) - 4N * u.jitter
@@ -108,10 +119,12 @@ fn clock_health(
       }
       let sign = residual > 0N
       diagnosis = if prev == 0 {
-        if common.length() == 2 {
-          "rate_conflict"
-        } else {
+        // A lone usable interval cannot distinguish a step from drift.
+        if (i > 1 && same_segment(i - 2, i - 1)) ||
+          (i + 1 < common.length() && same_segment(i, i + 1)) {
           "step_or_bad_mark"
+        } else {
+          "rate_conflict"
         }
       } else if prev == i - 1 &&
         sign == prev_sign &&
@@ -130,7 +143,10 @@ fn clock_health(
         } else {
           "device_ahead"
         },
-        Some(u.display(excess, 1000, upper=false)),
+        // Overflow of an optional display field cannot erase a contradiction.
+        Some(u.display(excess, 1000, upper=false)) catch {
+          _ => None
+        },
       )
     }
   }
@@ -151,17 +167,22 @@ fn diagnose_clocks(
   marks : ArrayView[ClockMark],
   reference : String,
   u : ClockUnits,
-) -> (Array[ClockHealth], Array[ClockFault], Bool) raise ClockError {
+) -> (Array[ClockHealth], Array[ClockFault], Bool) {
   let by_clock : Map[String, Array[ClockMark]] = Map([])
-  let times : Map[String, Double] = Map([])
+  let times : Map[String, (Double, Int32)] = Map([])
+  let mut segment = 0
   for m in marks {
     if !by_clock.contains(m.clock) {
       by_clock.set(m.clock, [])
     }
-    by_clock[m.clock].push(m)
+    let rows = by_clock[m.clock]
     if m.clock == reference {
-      times.set(m.pulse_id, m.time_s)
+      if !rows.is_empty() && m.time_s <= rows[rows.length() - 1].time_s {
+        segment += 1
+      }
+      times.set(m.pulse_id, (m.time_s, segment))
     }
+    rows.push(m)
   }
   let faults = []
   let devices = []
@@ -196,4 +217,31 @@ fn removable_clocks(
   }
   names.sort()
   names
+}
+
+///|
+// A conflict or a reset prevents shortest-path inference. Check topology
+// independently before calling any clock without direct marks a relay.
+fn ClockGraph::mark_isolated(
+  self : ClockGraph,
+  reference : String,
+  devices : Array[ClockHealth],
+) -> Unit {
+  let root = self.times[reference][0].1
+  let reached = Array::make(self.nodes.length(), false)
+  reached[root] = true
+  let pending = [root]
+  while pending.pop() is Some(i) {
+    for edge in self.edges[i] {
+      if !reached[edge.dest] {
+        reached[edge.dest] = true
+        pending.push(edge.dest)
+      }
+    }
+  }
+  for i, d in devices.iter2() {
+    if d.diagnosis == "relay" && !reached[self.times[d.clock][0].1] {
+      devices[i] = { ..d, diagnosis: "disconnected", }
+    }
+  }
 }

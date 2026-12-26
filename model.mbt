@@ -39,9 +39,16 @@ pub fn read_clock_model(value : Json) -> ClockModel raise ClockError {
   guard value is Object(outer) else {
     raise InvalidInput("model", "Expected a JSON object")
   }
+  guard !outer.contains("sessions") else {
+    raise InvalidInput(
+      "sessions", "A session report cannot be used as a single model",
+    )
+  }
   let report = match outer.get("calibration") {
     None => outer
-    Some(Object(report)) if !outer.contains("model") => report
+    Some(Object(report)) if !outer.contains("model") &&
+      !report.contains("sessions") &&
+      !report.contains("calibration") => report
     _ =>
       raise InvalidInput(
         "calibration", "Expected a calibration object without a competing model",

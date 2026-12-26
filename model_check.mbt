@@ -74,6 +74,19 @@ fn strict_pulse_error(
 }
 
 ///|
+// Two distinct binary64 distances may have the same millisecond display.
+// Order the endpoints for a positive difference, then compare the exact
+// subtraction tails. Equal distances keep the earlier record.
+fn farther(a : Double, b : Double, x : Double, y : Double) -> Bool {
+  compare_offsets({ id: "", reference_s: a.max(b), device_s: a.min(b), }, {
+    id: "",
+    reference_s: x.max(y),
+    device_s: x.min(y),
+  }) >
+  0
+}
+
+///|
 fn score_model(
   model : ClockModel,
   matched : MatchedPulses,
@@ -87,6 +100,7 @@ fn score_model(
   }
   let mut worst = matched.pairs[0]
   let mut worst_signed_ms = 0.0
+  let mut worst_aligned = worst.reference_s
   let mut exceeded = 0
   let errors = matched.pairs.map(pair => {
     let aligned = model.apply(pair.device_s)
@@ -95,7 +109,13 @@ fn score_model(
     } else {
       (aligned - pair.reference_s) * 1_000.0
     }
-    if signed_ms.abs() > worst_signed_ms.abs() {
+    if signed_ms.abs() > worst_signed_ms.abs() ||
+      (
+        signed_ms != 0.0 &&
+        signed_ms.abs() == worst_signed_ms.abs() &&
+        farther(aligned, pair.reference_s, worst_aligned, worst.reference_s)
+      ) {
+      worst_aligned = aligned
       worst = pair
       worst_signed_ms = signed_ms
     }
@@ -123,7 +143,7 @@ fn score_model(
       pulse_id: worst.id,
       device_time_s: worst.device_s,
       reference_time_s: worst.reference_s,
-      aligned_time_s: model.apply(worst.device_s),
+      aligned_time_s: worst_aligned,
       signed_error_ms: worst_signed_ms,
     },
     max_error_ms,

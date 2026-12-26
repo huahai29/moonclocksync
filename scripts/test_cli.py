@@ -355,6 +355,75 @@ class CliTest(unittest.TestCase):
         self.assertTrue(out.exists())
         self.run_cli(*cmd, status=2)
 
+    def test_mixed_reports_never_select_a_model_implicitly(self):
+        model = {"rate": 1, "device_origin_s": 0, "reference_origin_s": 0}
+        session = {"session_id": "A", "calibration": {
+            "model": {**model, "reference_origin_s": 100}, "continuity": {"breaks": 1}}}
+        report = self.work / "mixed.json"
+        events = self.emit("target.csv", ["device_time_s", "event"], [(1.5, "sample")])
+        pulses = [(v, str(v)) for v in range(1, 4)]
+        checks = self.emit("checks.csv", ["device_time_s", "pulse_id"], pulses)
+        sessions = self.emit("sessions.csv", ["device_time_s", "pulse_id", "session_id"],
+                             [(*p, "A") for p in pulses])
+        out = self.work / "blocked.csv"
+        strict = ["--max-error-ms", 1, "--max-rate-ppm", 0]
+        apply = ["apply", report, events, out, "--strict", "--evidence", checks, checks, *strict]
+        for extra in ({"model": model}, {"calibration": {"model": model}}, model):
+            report.write_text(json.dumps({**extra, "sessions": [session]}), encoding="utf8")
+            self.run_cli(*apply, status=2)
+            self.run_cli("apply", report, events, out, status=2)
+            self.run_cli("audit", report, sessions, sessions, "--independent", *strict, status=2)
+            self.run_cli("audit", report, sessions, sessions, "--session", "A",
+                         "--independent", *strict, status=2)
+        for mixed in ({"sessions": [session], "audit": {"reported_training_breaks": 1}},
+                      {"sessions": [{**session, "audit": {"session_id": "B"}}]}):
+            report.write_text(json.dumps(mixed), encoding="utf8")
+            self.run_cli("audit", report, sessions, sessions, "--independent", *strict, status=2)
+        report.write_text(json.dumps({"model": model, "reported_training_breaks": 1}), encoding="utf8")
+        self.assertEqual(self.json_cli(*apply, status=4)["applied_rows"], 0)
+        self.assertFalse(out.exists())
+
+    def test_sync_diagnoses_only_supported_faults(self):
+        events = self.emit("events.csv", ["id", "clock", "device_time_s"], [("a", "D", 1)])
+        for marks, reason in [
+            ({"R": [10, 0, 2], "D": [10, 11, 13]}, "clock_discontinuity"),
+            ({"R": [0, 1], "D": [0, 2], "C": [0]}, "inconsistent_clocks"),
+            ({"R": [1, 2], "D": [1, 1e308]}, "inconsistent_clocks"),
+        ]:
+            rows = [(c, "z" if c == "C" else str(i), t) for c, times in marks.items()
+                    for i, t in enumerate(times)]
+            src = self.emit("marks.csv", ["clock", "pulse_id", "device_time_s"], rows)
+            out = self.work / "denied.csv"
+            for flags in ([], ["--summary"]):
+                data = self.json_cli("sync", "R", src, events, out, "--max-rate-ppm", 0,
+                                     "--max-error-ms", 1, *flags, status=4)
+                self.assertFalse(out.exists())
+                self.assertEqual(data["reason"], reason)
+                health = {d["clock"]: d for d in data["devices"]}
+                if reason == "clock_discontinuity":
+                    self.assertNotIn("correction_ppm", health["D"])
+                    self.assertEqual([f["clock"] for f in data["faults"]], ["R"])
+                elif "C" in marks:
+                    self.assertEqual(health["C"]["diagnosis"], "disconnected")
+                else:
+                    self.assertTrue(data["conflict"])
+                    self.assertNotIn("excess_ms", data["faults"][0])
+
+    def test_network_html_preserves_threshold_crossings(self):
+        src = self.emit("marks.csv", ["clock", "pulse_id", "device_time_s"],
+                        [("A", "p", 0), ("B", "p", 0)])
+        queries = self.emit("queries.csv", ["id", "from_clock", "from_s", "to_clock", "to_s",
+                                            "min_ms", "max_ms"], [
+            ("tiny", "A", 0, "B", 0.00100004, 0, 1),
+            ("above", "A", 0, "B", 0.001, 0, 1),
+            ("below", "A", 0, "B", -0.001, -1, 0),
+        ])
+        page = self.run_cli("network", src, queries, "--max-rate-ppm", 0, "--html", status=3).stdout
+        self.assertIn("1.0000399999999998 – 1.00004 ms", page)
+        self.assertIn("&gt; 1 ms", page)
+        self.assertIn("&lt; -1 ms", page)
+        self.assertNotIn(">1 – 1 ms", page)
+
     def test_summary_scale_and_receipt(self):
         # Set MCS_FULL_SCALE=1 to repeat the million-row acceptance case.
         full = os.environ.get("MCS_FULL_SCALE") == "1"

@@ -235,3 +235,145 @@ test "reloading a conflicting joint timeline cannot silently drop its known cont
     )
   }
 }
+
+///|
+test "saved sources reject competing models including session and nested wrappers" {
+  let m = Json(audit_identity())
+  let calibration : Json = { "model": m }
+  let session : Json = { "session_id": "A", "calibration": calibration }
+  for
+    mixed in (
+      [
+        { "model": m, "sessions": [session] },
+        { "calibration": calibration, "sessions": [session] },
+        {
+          "device_origin_s": 0,
+          "reference_origin_s": 0,
+          "rate": 1,
+          "sessions": [session],
+        },
+      ] : Array[Json]) {
+    assert_true(fails_clock_error(() => ignore(read_clock_model(mixed))))
+    assert_true(fails_clock_error(() => ignore(read_session_sources(mixed))))
+  }
+  for
+    nested in (
+      [
+        { "calibration": { "model": m, "sessions": [session] } },
+        { "calibration": { "model": m, "calibration": calibration } },
+        { "model": m, "sessions": null },
+      ] : Array[Json]) {
+    assert_true(fails_clock_error(() => ignore(read_audit_source(nested))))
+  }
+}
+
+///|
+test "saved warnings at report level survive wrapping and re-evaluation" {
+  let m = Json(audit_identity())
+  let rows = audit_points([1, 2, 3])
+  let p = gap_policy()
+  for
+    report in (
+      [
+        { "model": m, "reported_training_breaks": 2 },
+        {
+          "model": m,
+          "training_continuity": { "breaks": 2 },
+          "audit": { "reported_training_breaks": 1 },
+        },
+        {
+          "calibration": { "model": m, "reported_training_breaks": 2 },
+          "continuity": { "breaks": 1 },
+        },
+      ] : Array[Json]) {
+    let source = read_audit_source(report)
+    assert_eq(source.reported_breaks, Some(2))
+    assert_eq(source.audit(rows, rows, [], p).report.status, Insufficient)
+  }
+  let saved = read_audit_source({ "model": m, "reasons": ["evidence_reused"] })
+  assert_true(saved.needs_training)
+  assert_eq(saved.audit(rows, rows, [], p).report.status, Insufficient)
+  assert_eq(
+    saved.audit(
+      rows,
+      rows,
+      [],
+      p,
+      training=(
+        audit_points([4, 5, 6], prefix="T"),
+        audit_points([4, 5, 6], prefix="T"),
+      ),
+    ).report.status,
+    Passed,
+  )
+}
+
+///|
+test "rank pulse errors and shifts by unrounded differences on millisecond ties" {
+  let model = audit_identity()
+  let r = audit_points([-1.0e-18, 0, 1])
+  let d = audit_points([-1, 1, 1.1])
+  let p = AuditPolicy::new(1000, independent=true)
+  let plain = check_model(model, r, d)
+  let strict = audit_model(model, r, d, p).check.unwrap()
+  for check in [plain, strict] {
+    assert_eq(check.worst_pulse.pulse_id, r[1].pulse_id)
+    assert_eq(check.worst_pulse.signed_error_ms, 1000.0)
+  }
+  let a = AuditSource::new(model)
+  let b = AuditSource::new({ ..model, reference_origin_s: 1, rate: 0.5, })
+  let events = [measure(1.0e-18), measure(0), measure(0)]
+  let diff = diff_models(a, b, r, r, events, p)
+  assert_eq(diff.largest_shift.unwrap().number, 2)
+  let reverse = diff_models(b, a, r, r, events, p)
+  assert_eq(reverse.largest_shift.unwrap().number, 2)
+}
+
+///|
+test "do not assign orphaned history or one session's evidence to a different session" {
+  let model = Json(audit_identity())
+  let cal : Json = { "model": model }
+  let a : Json = { "session_id": "a", "calibration": cal }
+  let b : Json = { "session_id": "b" }
+  for
+    bad in (
+      [
+        { "sessions": [a], "audit": { "reported_training_breaks": 1 } },
+        { "sessions": [a], "reasons": ["evidence_reused"] },
+        { "sessions": [{ "session_id": "a", "calibration": cal, "audit": b }] },
+        {
+          "sessions": [
+            { "session_id": "a", "calibration": { "model": model, "audit": b } },
+          ],
+        },
+        {
+          "sessions": [
+            {
+              "session_id": "a",
+              "calibration": { "model": model, "session_id": "b" },
+            },
+          ],
+        },
+        {
+          "sessions": [
+            {
+              "session_id": "a",
+              "calibration": cal,
+              "audit": { "session_id": 1 },
+            },
+          ],
+        },
+      ] : Array[Json]) {
+    assert_true(fails_clock_error(() => ignore(read_session_sources(bad))))
+  }
+  let valid = read_session_sources({
+    "sessions": [
+      {
+        "session_id": " a ",
+        "calibration": cal,
+        "audit": { "session_id": "a" },
+      },
+    ],
+  })
+  assert_true(valid.contains("a"))
+}
