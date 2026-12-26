@@ -41,13 +41,17 @@ def main():
             assert {"joint_snapshot.mbt", "joint_evidence.mbt", "cmd/main/trace_sync.mbt",
                     "examples/snapshot/main.mbt", "examples/snapshot/moon.pkg",
                     "cmd/main/demo.mbt", "examples/sync-demo-fault.csv"} <= set(names)
+            assert {"alignment.mbt", "examples/align/main.mbt", "examples/align/moon.pkg",
+                    "cmd/main/help.mbt", "cmd/main/help_commands.mbt", "cmd/main/report_output.mbt",
+                    "cmd/main/bundle.mbt", "cmd/main/bundle_fs.mbt",
+                    "cmd/main/staging_inspect.mbt", "cmd/main/staging_owner.mbt"} <= set(names)
             package.extractall(library)
         consumer.mkdir()
         (workspace / "moon.work").write_text('members = ["library", "consumer"]\n', encoding="utf8")
         (consumer / "moon.mod").write_text(
             'name = "example/consumer"\nversion = "0.1.0"\n'
             f'import {{ "huahai29/moonclocksync@{version}" }}\n', encoding="utf8")
-        for example in ("audit", "stream", "network", "sync", "snapshot"):
+        for example in ("audit", "stream", "network", "sync", "snapshot", "align"):
             for filename in ("main.mbt", "moon.pkg"):
                 shutil.copyfile(library / "examples" / example / filename, consumer / filename)
             targets = ("wasm-gc", "js") if example == "audit" else ("wasm-gc", "js", "wasm", "native")
@@ -63,6 +67,10 @@ def main():
                     assert data["markers"] == 191 and data["guidance"]["max_distance_s"] == 20
                     assert data["gap"] == data["overall"] == "insufficient"
                     assert abs(data["worst_ms"] - 2.45) < 1e-12, data
+                elif example == "align":
+                    assert data["status"] == "passed" and data["aligned_s"] == 17
+                    assert data["worst_error_ms"] == 0.2
+                    assert data["tighter_status"] == "insufficient" and data["tighter_blocked"] is True
                 elif example == "snapshot":
                     assert data["near"]["status"] == "passed"
                     assert data["near"]["aligned_time_s"] == 107
@@ -83,6 +91,23 @@ def main():
                     assert data["aligned_s"] == [17, 13, 17] and data["original_s"] == [5, 1, 5]
                     assert data["csv_code_units"] > 0
                 print(f"Fresh {target} {example} consumer of {archive.name} passed ({len(names)} entries)")
+
+        # Compile the exact README fragment with the packaged example's inputs.
+        readme = (library / "README.md").read_text(encoding="utf8")
+        snippet, = re.findall(r"^\x60{3}moonbit\n(.*?)^\x60{3}$", readme, re.M | re.S)
+        example = (library / "examples/align/main.mbt").read_text(encoding="utf8")
+        prefix, rest = example.split("  let result = @clock.align_logs(", 1)
+        entry = rest[rest.index("fn main {"):]
+        (consumer / "main.mbt").write_text(
+            prefix + "  let output = StringBuilder()\n" + snippet +
+            '  assert_true(output.to_string().contains("17,device,5,,frame\\n"))\n'
+            '  Json(true)\n}\n\n///|\n' + entry, encoding="utf8")
+        proof = subprocess.run(["moon", "run", ".", "--target", "wasm-gc", "--frozen"],
+                               cwd=consumer, capture_output=True, text=True, encoding="utf8", timeout=180)
+        if proof.returncode:
+            raise RuntimeError(proof.stderr)
+        assert json.loads(proof.stdout) is True
+        print("README alignment fragment passed in a fresh consumer")
 
 
 if __name__ == "__main__":

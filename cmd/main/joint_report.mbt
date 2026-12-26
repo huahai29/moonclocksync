@@ -1,5 +1,5 @@
 ///|
-fn run_sync(options : CommandOptions) -> Unit raise @clock.ClockError {
+fn run_sync(options : CommandOptions) -> String raise @clock.ClockError {
   let paths = options.paths
   guard (paths.length() == 3 || paths.length() == 4) &&
     options.probe is Some(policy) &&
@@ -10,7 +10,11 @@ fn run_sync(options : CommandOptions) -> Unit raise @clock.ClockError {
     )
   }
   guard (paths.length() == 4 && !options.html) ||
-    (paths.length() == 3 && !options.receipt && !options.portable_output) else {
+    (
+      paths.length() == 3 &&
+      !options.receipt &&
+      (!options.portable_output || options.report_out is Some(_))
+    ) else {
     raise @clock.InvalidInput(
       "sync", "Use --html without OUT.csv and delivery flags only with OUT.csv",
     )
@@ -43,8 +47,7 @@ fn run_sync(options : CommandOptions) -> Unit raise @clock.ClockError {
   }
   let ok = gate_passed(result.status)
   if options.html {
-    print_report(joint_html(result, marks), false)
-    return
+    return joint_html(result, marks)
   }
   let data = if options.summary { sync_summary(result) } else { Json(result) }
   let report = if ok && paths.length() == 4 {
@@ -52,7 +55,7 @@ fn run_sync(options : CommandOptions) -> Unit raise @clock.ClockError {
   } else {
     data
   }
-  print_report(with_generator(report).stringify(indent=2), options.published)
+  with_generator(report).stringify(indent=2)
 }
 
 ///|

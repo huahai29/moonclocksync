@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,13 +20,18 @@ function checkMarkdownLinks(relPath) {
   let checked = 0;
   for (const match of text.matchAll(linkRe)) {
     const raw = match[1].trim();
-    if (!raw || raw.startsWith('#') || /^https?:\/\//i.test(raw) || raw.startsWith('mailto:')) {
+    if (!raw || /^https?:\/\//i.test(raw) || raw.startsWith('mailto:')) {
       continue;
     }
-    const targetPath = raw.split('#')[0];
-    if (!targetPath) continue;
-    const resolved = resolve(dirname(full), decodeURIComponent(targetPath));
-    assert.ok(existsSync(resolved), `${relPath}: broken local link -> ${raw}`);
+    const [path, section] = raw.split('#');
+    const resolved = path ? resolve(dirname(full), decodeURIComponent(path)) : full;
+    assert.ok(existsSync(resolved), relPath + ' has a broken local link ' + raw);
+    if (section && resolved.endsWith('.md')) {
+      const markdown = path ? readFileSync(resolved, 'utf8') : text;
+      const headings = [...markdown.matchAll(/^#{1,6} +(.+)$/gm)].map(match =>
+        match[1].toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, '').replaceAll(' ', '-'));
+      assert.ok(headings.includes(decodeURIComponent(section)), relPath + ' has a broken section link ' + raw);
+    }
     checked += 1;
   }
   return checked;
@@ -38,9 +43,9 @@ function checkOptionsDocumented() {
   assert.ok(structBlock, 'Could not locate CalibrationOptions struct in options.mbt');
   const fields = [...structBlock[1].matchAll(/^\s*([a-z_][a-z0-9_]*)\s*:/gm)].map(m => m[1]);
   assert.ok(fields.length >= 8, `Expected >= 8 CalibrationOptions fields, got ${fields.length}`);
-  const readme = readFileSync(join(root, 'README.md'), 'utf8');
+  const manual = readFileSync(join(root, 'docs/使用手册.md'), 'utf8');
   for (const field of fields) {
-    assert.ok(readme.includes(`\`${field}\``), `README.md is missing CalibrationOptions field: ${field}`);
+    assert.ok(manual.includes(`\`${field}\``), `docs/使用手册.md is missing CalibrationOptions field: ${field}`);
   }
   return fields.length;
 }
@@ -59,11 +64,47 @@ function runExpecting(status, ...args) {
   return completed.stdout;
 }
 
+// Execute the literal README examples, without evaluating shell text.
+// Only known output positions are redirected into the private test directory.
+function runReadmeExamples(work) {
+  mkdirSync(work);
+  const markdown = readFileSync(join(root, 'README.md'), 'utf8');
+  const prefix = 'moon run --target js cmd/main -- ';
+  const commands = markdown.split(/\r?\n/).filter(line => line.startsWith(prefix));
+  assert.deepEqual(commands.map(line => line.slice(prefix.length)), [
+    'align examples/reference.csv examples/device.csv timeline.csv --receipt --report-out report.json',
+    'verify-receipt report.json timeline.csv',
+    'align examples/reference.csv examples/device.csv --bundle-out capture-01',
+    'verify-receipt capture-01/report.json capture-01/timeline.csv',
+    'demo --html --report-out demo.html',
+    'help sync',
+  ]);
+  const names = new Set(['timeline.csv', 'report.json', 'demo.html']);
+  const results = new Map();
+  for (const line of commands) {
+    const args = line.slice(prefix.length).split(' ').map(arg =>
+      names.has(arg) || arg === 'capture-01' || arg.startsWith('capture-01/') ? join(work, arg) : arg);
+    const result = runCli(...args);
+    if (args[0] === 'align') assert.equal(result, '');
+    if (args[0] === 'verify-receipt') assert.equal(JSON.parse(result).passed, true);
+    results.set(args[0], result);
+  }
+  assert.deepEqual(readFileSync(join(work, 'capture-01', 'timeline.csv')), readFileSync(join(work, 'timeline.csv')));
+  assert.equal(results.get('demo'), '');
+  assert.match(results.get('help'), /--report-out/);
+  const model = JSON.parse(readFileSync(join(work, 'report.json'), 'utf8'));
+  assert.equal(model.matched_pulses, 10);
+  assert.ok(Math.abs(model.drift_ppm - 50) < 1e-3);
+  assert.match(readFileSync(join(work, 'timeline.csv'), 'utf8'), /43\.07155/);
+  assert.match(readFileSync(join(work, 'demo.html'), 'utf8'), /三设备故障复验/);
+}
+
 function checkQuickStartCommands() {
   // Windows TEMP may contain an 8.3 alias such as RUNNER~1. Give the CLI
   // the actual directory path, keeping its output-path checks enabled.
   const work = mkdtempSync(join(realpathSync.native(tmpdir()), 'moonclocksync-readme-'));
   try {
+    runReadmeExamples(join(work, 'readme'));
     assert.match(runCli('demo', '--html'), /三设备故障复验/);
     const traced = JSON.parse(runCli('trace-sync', 'PLC', 'examples/sync-marks.csv', 'Camera', '55',
       '--max-rate-ppm', '50', '--anchor-error-ms', '0.05', '--max-error-ms', '1'));
@@ -193,4 +234,4 @@ for (const file of markdownFiles) {
 }
 const optionCount = checkOptionsDocumented();
 checkQuickStartCommands();
-console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 27 CLI flows.`);
+console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 33 CLI flows.`);

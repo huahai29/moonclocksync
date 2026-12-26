@@ -1,5 +1,17 @@
 # MoonBit API 指南
 
+## 按任务选择入口
+
+| 场景 | 首选入口 | 结果与约束 |
+| --- | --- | --- |
+| 只要单设备模型 | `calibrate` 或 `calibrate_configured` | 检查训练范围和被筛除脉冲，保留模型用于换算 |
+| 一次拟合、验收与导出 | [`align_logs`](单设备对齐.md) | 使用策略时须验收通过才有时间轴 |
+| 已有模型、独立标记 | `AuditSource::audit` | 保留训练来源及会话信息 |
+| 一次录制分批到达 | [`SyncPolicy::fit`](校准快照.md) | 快照仅在同一连续时钟和策略下复用 |
+| 比较两个设备的时间差 | [`bound_delays`](跨设备延迟.md) | 使用约束图直接求上下界 |
+
+公开签名通过[兼容性检查](API兼容性.md)。核心包纯 MoonBit，调用方负责文件系统、编码和结果交付。
+
 ## 从已有记录开始
 
 在项目中运行 `moon add huahai29/moonclocksync`，在使用它的 `moon.pkg` 中写入下列导入项。分块和批量接口需要 0.11.0 或更高版本。可先在当前源码根目录运行 `moon run --target native examples/stream`。

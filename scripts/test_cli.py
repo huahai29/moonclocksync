@@ -481,11 +481,24 @@ class CliTest(unittest.TestCase):
                     self.fail(f"wrong timestamp or bound at {i}")
                 seen += 1
             self.assertEqual(seen, count)
+        # A complete directory must contain the very same rows we checked
+        # individually, including their order, bounds and relative offsets.
+        bundle = self.work / "batch"
+        self.assertEqual(self.run_cli(*args, "--summary", "--bundle-out", bundle).stdout, "")
+        receipt = bundle / "report.json"
+        bundled = json.loads(receipt.read_text(encoding="utf8"))
+        proof = bundled.pop("receipt")
+        self.assertEqual(proof["method"], "directory_rename")
+        self.assertEqual(proof["sha256"], report.pop("receipt")["sha256"])
+        self.assertEqual(bundled, report)
+        self.assertTrue(self.json_cli("verify-receipt", receipt, bundle / "timeline.csv")["passed"])
         if full:
             with events.open("a", encoding="ascii") as handle:
                 handle.write("last,d0,12\\n")
             blocked = self.work / "too-many.csv"
             self.run_cli(*args, "--summary", blocked, status=2)
+            self.assertFalse(blocked.exists())
+            self.run_cli(*args, "--summary", "--bundle-out", blocked, status=2)
             self.assertFalse(blocked.exists())
 
     def test_summary_single_clock_repairs_at_capacity(self):

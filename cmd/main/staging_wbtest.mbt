@@ -26,7 +26,7 @@ extern "js" fn synthetic_stage(size : Double) -> Stage =
   #| size => ({size})
 
 ///|
-test "receipt byte counts stay exact above Int32 and reject unsafe sums" {
+test "receipt byte counts stay exact above Int32 and reject bad_name sums" {
   for size in [2_147_483_648.0, 9_007_199_254_740_991.0] {
     let stage = synthetic_stage(size)
     assert_eq(stage.byte_count(), size)
@@ -34,4 +34,27 @@ test "receipt byte counts stay exact above Int32 and reject unsafe sums" {
   }
   let full = synthetic_stage(9_007_199_254_740_991.0)
   assert_eq(full.write("x"), "output byte count overflow")
+}
+
+///|
+test "owner markers bind one basename and a strict positive pid to a staged identity" {
+  let marker = owner_record(709, "温度 🔬.csv", "5:81")
+  assert_eq(parse_owner(marker, "5:81"), Some((709, "温度 🔬.csv")))
+  assert_eq(parse_owner(marker, "5:82"), None)
+  for malformed in ["", marker + "!", marker + "\n", "\u{FEFF}" + marker] {
+    assert_eq(parse_owner(malformed, "5:81"), None)
+  }
+  for pid in ["-1", "0", "+709", "000709", "1e3", "2147483648", "1.0", "1 2"] {
+    let bad = marker.replace_all(old="709", new=pid)
+    assert_eq(parse_owner(bad, "5:81"), None)
+  }
+  for
+    bad_name in [
+      ".", "..", "../x", "D:\\x", "\\\\server\\x", "/etc/file", "out:stream", "COM¹.csv",
+      "x\n", "x\r", "x\u{7F}", "x\u{0}", "x\u{2028}", "NUL.txt",
+    ] {
+    assert_eq(owner_record(709, bad_name, "5:81"), "")
+    let bad = marker.replace_all(old="温度 🔬.csv", new=bad_name)
+    assert_eq(parse_owner(bad, "5:81"), None)
+  }
 }

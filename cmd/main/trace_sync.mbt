@@ -1,7 +1,7 @@
 ///|
 // Preserve the original CSV coordinates, including quoted fields and blank
 // lines. A valid joint fit has a single mark per clock instant.
-fn trace_sync(options : CommandOptions) -> Unit raise @clock.ClockError {
+fn trace_sync(options : CommandOptions) -> String raise @clock.ClockError {
   guard options.paths is [reference, file, clock, time] &&
     options.probe is Some(bounds) &&
     bounds.max_rate_ppm is Some(ppm) &&
@@ -52,5 +52,5 @@ fn trace_sync(options : CommandOptions) -> Unit raise @clock.ClockError {
     "lower_path": Json(trace.lower_path.map(step)),
     "upper_path": Json(trace.upper_path.map(step)),
   }
-  print_report(with_generator(output).stringify(indent=2), false)
+  with_generator(output).stringify(indent=2)
 }

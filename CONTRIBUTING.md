@@ -7,6 +7,7 @@
 - MoonBit SDK（`moonc >= 0.10.16`，CI 固定版本见 `.moonbit-version`）
 - Node.js 22.3+
 - Python 3.10+（仅用于 CI 工具链安装、CLI 测试、发布包验证、独立数值对照和可选 IBL、RIPE Atlas 数据下载，无第三方依赖）
+- [事务交付测试](docs/CLI安全交付.md#事务式目录交付)需要 Windows PowerShell 或 Linux 的 `/proc/self/fd` 与支持 `--no-copy` 的 GNU `/usr/bin/mv`。目录测试需要可写的本地临时目录。
 
 ## 提交前检查
 
@@ -17,6 +18,7 @@ node scripts/check-toolchain.mjs
 moon fmt
 node scripts/version.mjs --write
 moon info
+node scripts/check-api.mjs
 moon check --deny-warn --target all
 moon test --target js
 moon test --target wasm-gc -p huahai29/moonclocksync
@@ -28,12 +30,13 @@ moon run examples/stream --target native
 moon run examples/network --target native
 moon run examples/sync --target native
 moon run examples/snapshot --target native
+moon run examples/align --target native
 moon run --target wasm-gc tests/joint_reference
 moon run --target wasm-gc tests/network_reference
 moon run --target wasm-gc tests/acceptance
 moon run --target wasm-gc tests/reference
 python tests/package_smoke.py
-node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs tests/benchmark-check.test.mjs tests/version-check.test.mjs tests/snapshot-benchmark.test.mjs
+node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs tests/benchmark-check.test.mjs tests/version-check.test.mjs tests/snapshot-benchmark.test.mjs tests/api-check.test.mjs
 python tests/test_install_ci_toolchain.py
 python tests/test_fetch_ibl.py
 python tests/test_fetch_atlas.py
@@ -42,11 +45,19 @@ node scripts/benchmark-snapshot.mjs --quick
 node scripts/coverage.mjs
 node tests/readme-check.mjs
 node tests/demo-check.mjs
+node tests/help-check.mjs
+node tests/report-output.mjs
+node tests/bundle-output.mjs
+node tests/staging-check.mjs
 python tests/oracle.py
 python scripts/test_cli.py
 node tests/consistency.mjs
 node tests/consistency.check.mjs artifacts/consistency
 ```
+
+## 接口与文档
+
+公开签名由 [API 兼容性检查](docs/API兼容性.md)核对。变更命令、参数或示例时同时更新 MoonBit 帮助目录，执行 `node tests/help-check.mjs --write`，再用 `node tests/help-check.mjs` 核对生成文档。维护入口见[工程结构](docs/工程结构.md)。
 
 ## CI 依赖更新
 

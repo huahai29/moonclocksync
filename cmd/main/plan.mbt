@@ -1,7 +1,7 @@
 ///|
 fn parse_plan(
   args : ArrayView[String],
-) -> @clock.SyncPlan raise @clock.ClockError {
+) -> (@clock.SyncPlan, String?, Bool) raise @clock.ClockError {
   let seen : Map[String, Bool] = Map([])
   let mut duration = None
   let mut rate = None
@@ -11,12 +11,18 @@ fn parse_plan(
   let mut losses = 0
   let mut shared = 3
   let mut markers = None
+  let mut output = None
+  let mut portable = false
   let mut i = 0
   while i < args.length() {
     let key = args[i]
     i += 1
     if !key.has_prefix("--") && duration is None {
       duration = Some(parse_number(key, "duration_s"))
+      continue
+    }
+    if key == "--portable-output" && !portable {
+      portable = true
       continue
     }
     guard !seen.contains(key) && i < args.length() else {
@@ -26,6 +32,7 @@ fn parse_plan(
     let raw = args[i]
     i += 1
     match key {
+      "--report-out" => output = Some(report_file(raw))
       "--max-rate-ppm" => rate = Some(parse_number(raw, key))
       "--max-error-ms" => limit = Some(parse_number(raw, key))
       "--anchor-error-ms" => jitter = parse_number(raw, key)
@@ -58,7 +65,10 @@ fn parse_plan(
       "plan", "Expected duration, --max-rate-ppm and --max-error-ms",
     )
   }
-  @clock.plan_sync(
+  guard !portable || output is Some(_) else {
+    raise @clock.InvalidInput("--portable-output", "Expected an output file")
+  }
+  let result = @clock.plan_sync(
     t,
     p,
     e,
@@ -68,4 +78,5 @@ fn parse_plan(
     min_shared=shared,
     markers?,
   )
+  (result, output, portable)
 }

@@ -777,6 +777,44 @@ def verify_extreme_fits_and_relay(work: Path) -> None:
         assert Fraction(math.nextafter(high, -math.inf)) < hi <= Fraction(high)
 
 
+def verify_alignment_delivery(work: Path) -> None:
+    # The event lies four seconds from its closest independent check.
+    # 0.2 ms is not representable: test the adjacent binary64 budgets.
+    keys = ["pulse_id", "device_time_s"]
+    ref = write_csv(work / "log-r.csv", keys, [("a", 12), ("b", 22), ("c", 32)])
+    dev = write_csv(work / "log-d.csv", keys + ["event"],
+                    [("a", 0, ""), ("", 5, "frame"), ("b", 10, ""), ("c", 20, "")])
+    r = write_csv(work / "log-check-r.csv", keys, [("u", 13), ("v", 21), ("w", 31)])
+    d = write_csv(work / "log-check-d.csv", keys, [("u", 1), ("v", 9), ("w", 19)])
+    bound = Fraction(4 * 50, 1000)
+    for i, budget in enumerate([float(bound), math.nextafter(float(bound), 0)]):
+        accepted = Fraction(budget) >= bound
+        out = work / f"strict-{i}.csv"
+        path = work / f"strict-{i}.json"
+        args = ["align", ref, dev, out, "--strict", "--evidence", r, d, "--max-rate-ppm", 50,
+                "--max-error-ms", budget, "--receipt", "--report-out", path]
+        assert run_cli(*args, status=0 if accepted else 4) == ""
+        report = json.loads(path.read_text(encoding="utf-8"))
+        assert (report["audit"]["status"] == "passed") == accepted
+        assert out.exists() == ("receipt" in report) == accepted
+        if accepted:
+            assert "17,device,5,,frame" in out.read_text(encoding="utf-8")
+            assert json.loads(run_cli("verify-receipt", path, out))["passed"]
+
+        bundle = work / f"strict-bundle-{i}"
+        result = run_cli("align", ref, dev, "--strict", "--evidence", r, d, "--max-rate-ppm", 50,
+                         "--max-error-ms", budget, "--bundle-out", bundle, status=0 if accepted else 4)
+        assert bundle.exists() == accepted
+        if accepted:
+            assert result == ""
+            assert (bundle / "timeline.csv").read_bytes() == out.read_bytes()
+            paired = json.loads((bundle / "report.json").read_text(encoding="utf-8"))
+            assert paired["audit"] == report["audit"]
+            assert paired["receipt"]["sha256"] == report["receipt"]["sha256"]
+        else:
+            assert json.loads(result) == report
+
+
 def verify_smooth_gap(work: Path) -> None:
     # A quadratic clock has a linearly varying rate. The secant across
     # the gap must equal the interpolated rate at its midpoint.
@@ -931,6 +969,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="moonclocksync-oracle-") as temp_dir:
         work = Path(temp_dir).resolve()  # Expand Windows 8.3 aliases before invoking the CLI.
         verify_rounding_and_inferred_edges(work)
+        verify_alignment_delivery(work)
         verify_smooth_gap(work)
         verify_sync_traces(work)
         verify_joint_rounding(work)
@@ -951,7 +990,7 @@ def main() -> None:
         verify_saved_comparison(work)
         verify_phase_and_search(work)
         verify_sessions_and_continuity(work)
-    print("Oracle checks passed: 162 remote conversions, global edge constraints, 324 joint rounding cases, 10 exact path endpoints, 6 boundary gap fits, extreme OLS, 65 exact relay intervals, exact offset ranking, binary64 limits, cancellation, edge boundaries, examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, marker grids, cyclic drift, saved-model differences, phase search, sessions and continuity.")
+    print("Oracle checks passed: 162 remote conversions, global edge constraints, 324 joint rounding cases, 10 exact path endpoints, 6 boundary gap fits, 2 adjacent delivery budgets, extreme OLS, 65 exact relay intervals, exact offset ranking, binary64 limits, cancellation, edge boundaries, examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, marker grids, cyclic drift, saved-model differences, phase search, sessions and continuity.")
 
 
 if __name__ == "__main__":

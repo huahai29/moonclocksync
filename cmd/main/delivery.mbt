@@ -45,8 +45,48 @@ fn Stage::prepare(
 }
 
 ///|
-// A successful hard link or exclusive copy commits the destination.
-// Never try to roll it back. In particular, a reader may already own it.
+fn Stage::discard(self : Stage) -> Unit {
+  let msg = self.cleanup()
+  let close = self.close()
+  if !msg.is_empty() || !close.is_empty() {
+    print_error("Cannot clean up staging: \{msg} \{close}")
+  }
+}
+
+///|
+// Linking or completing an exclusive copy commits a file. Never roll it
+// back after publishing, even if a directory sync or the next file fails.
+fn Stage::commit(
+  self : Stage,
+  path : String,
+  chunks : Iter[String],
+  portable : Bool,
+  kind : String,
+) -> (String, String, Bool) raise @clock.ClockError {
+  let strategy = {
+    errdefer self.discard()
+    self.prepare(path, chunks)
+    publish_method(self, path, portable)
+  }
+  let cleanup = self.cleanup()
+  if !cleanup.is_empty() {
+    print_error("\{kind} published but staging cleanup failed: \{cleanup}")
+  }
+  let dir_sync = self.sync_parent()
+  let close = self.close()
+  guard dir_sync == "synced" || dir_sync == "unsupported" else {
+    raise @clock.InvalidInput(path, "\{kind} published but \{dir_sync}")
+  }
+  guard close.is_empty() else {
+    raise @clock.InvalidInput(
+      path,
+      "\{kind} published but directory close failed: \{close}",
+    )
+  }
+  (strategy, dir_sync, cleanup.is_empty())
+}
+
+///|
 fn publish_csv(
   output : String,
   chunks : Iter[String],
@@ -54,34 +94,27 @@ fn publish_csv(
   report : Json,
 ) -> Json raise @clock.ClockError {
   let directory = check_directory(output, true, windows_component)
-  let stage = begin_stage(directory, options.receipt)
-  let strategy = {
-    errdefer {
-      let msg = stage.cleanup()
-      let close = stage.close()
-      if !msg.is_empty() || !close.is_empty() {
-        print_error("Cannot clean up staging: \{msg} \{close}")
-      }
+  if options.bundle_out is Some(_) {
+    guard report is Object(fields) else {
+      raise @clock.InvalidInput(
+        output, "Expected a JSON object for bundle delivery",
+      )
     }
+    let stage = begin_stage(directory, true)
+    errdefer stage.discard()
     stage.prepare(output, chunks)
-    publish_method(stage, output, options.portable_output)
+    fields.set("receipt", bundle_receipt(stage))
+    options.delivery = StagedBundle(stage)
+    return report
   }
-  options.published = true
-  let cleanup = stage.cleanup()
-  if !cleanup.is_empty() {
-    print_error("CSV published but staging cleanup failed: \{cleanup}")
-  }
-  let dir_sync = stage.sync_parent()
-  let close = stage.close()
-  guard dir_sync == "synced" || dir_sync == "unsupported" else {
-    raise @clock.InvalidInput(output, "CSV published but \{dir_sync}")
-  }
-  guard close.is_empty() else {
-    raise @clock.InvalidInput(
-      output,
-      "CSV published but directory close failed: \{close}",
-    )
-  }
+  let stage = begin_stage(directory, options.receipt)
+  let (strategy, dir_sync, cleaned) = stage.commit(
+    output,
+    chunks,
+    options.portable_output,
+    "CSV",
+  )
+  options.delivery = FilePublished
   if options.receipt && report is Object(fields) {
     fields.set("receipt", {
       "method": Json(strategy),
@@ -89,7 +122,7 @@ fn publish_csv(
       "sha256": Json(stage.sha256()),
       "file_synced": true,
       "directory_sync": Json(dir_sync),
-      "staging_cleaned": Json(cleanup.is_empty()),
+      "staging_cleaned": Json(cleaned),
     })
   }
   report
@@ -110,64 +143,4 @@ fn write_timeline(
     options,
     report,
   )
-}
-
-///|
-// List a bounded sample of names without opening any child or following links.
-// The host reports type tags, while MoonBit owns the report schema and order.
-extern "js" fn staging_names(
-  directory : CheckedDirectory,
-  prefix : String,
-  limit : Int32,
-) -> FixedArray[String] =
-  #| (directory, prefix, limit) => {
-  #|   const fs = process.getBuiltinModule('node:fs');
-  #|   try {
-  #|     if (directory.error) throw Error(directory.error);
-  #|     const {base,fd} = directory.openParent();
-  #|     try {
-  #|       const dir = fs.opendirSync(base);
-  #|       const result = [];
-  #|       try {
-  #|         directory.checkParent();
-  #|         for (let entry; (entry = dir.readSync()) !== null;) {
-  #|           if (!entry.name.startsWith(prefix)) continue;
-  #|           const kind = entry.isDirectory() ? 'd' : entry.isSymbolicLink() ? 'l' : 'f';
-  #|           result.push(kind + entry.name);
-  #|           if (result.length > limit) break;
-  #|         }
-  #|       } finally { dir.closeSync(); }
-  #|       directory.checkParent();
-  #|       return result;
-  #|     } finally { if (fd !== null) fs.closeSync(fd); }
-  #|   } catch(e) { return ['!' + e.message]; }
-  #| }
-
-///|
-fn inspect_staging(path : String) -> Json raise @clock.ClockError {
-  let limit = 1000
-  let directory = check_directory(path, false, windows_component)
-  let rows = staging_names(directory, ".moonclocksync-", limit)
-  let names : Array[String] = []
-  let kinds : Map[String, String] = Map([])
-  for row in rows {
-    if names.length() >= limit {
-      break
-    }
-    let name = row[1:].to_owned()
-    let kind = match row[0] {
-      'd' => "directory"
-      'l' => "symlink"
-      'f' => "other"
-      _ => raise @clock.InvalidInput(path, name)
-    }
-    names.push(name)
-    kinds.set(name, kind)
-  }
-  names.sort()
-  let entries : Array[Json] = names.map(name => {
-    "name": Json(name),
-    "kind": Json(kinds[name]),
-  })
-  { "entries": Json(entries), "truncated": Json(rows.length() > limit) }
 }

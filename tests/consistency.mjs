@@ -7,6 +7,7 @@
  * digits for floating-point numbers) plus raw byte digests.
  */
 
+import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -318,6 +319,21 @@ function collect() {
     v => ({ lower: v.lower_path.length, upper: v.upper_path.length }));
     record('examples-demo', runCli('demo'),
       v => ({ line: v.change.line, before: v.before.reason, after: v.after.status }));
+    record('command-catalogue', runCli('help', '--json'),
+      v => ({ schema: v.schema_version, commands: v.commands.length }));
+    const alignmentReport = join(work, 'saved-report.json');
+    const savedCsv = join(work, 'saved-csv.csv');
+    assert.equal(runCli('align', 'examples/reference.csv', 'examples/device.csv', savedCsv,
+      '--report-out', alignmentReport), '');
+    record('align-report-file', readFileSync(alignmentReport, 'utf8'),
+      v => ({ matched: v.matched_pulses }), savedCsv);
+    const bundle = join(work, 'bundle');
+    assert.equal(runCli('align', 'examples/reference.csv', 'examples/device.csv',
+      '--bundle-out', bundle), '');
+    const bundledCsv = join(bundle, 'timeline.csv');
+    assert.deepEqual(readFileSync(bundledCsv), readFileSync(savedCsv));
+    record('align-bundle', readFileSync(join(bundle, 'report.json'), 'utf8'),
+      v => ({ method: v.receipt.method, matched: v.matched_pulses }), bundledCsv);
     const sessionOut = join(work, 'session-timeline.csv');
     record('examples-sessions', runCli('align-sessions', 'examples/session-reference.csv',
       'examples/session-device.csv', sessionOut), v => ({ sessions: v.sessions.length }), sessionOut);

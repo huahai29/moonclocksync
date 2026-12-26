@@ -1,31 +1,9 @@
 ///|
-let usage : String =
-  #|MoonClockSync
-  #|  demo [--html]
-  #|  plan DURATION_S --max-error-ms E --max-rate-ppm P [--anchor-error-ms J] [--model-margin-ms M]
-  #|    [--max-consecutive-losses K] [--min-shared N] [--markers N]
-  #|  align REFERENCE.csv DEVICE.csv NEW_TIMELINE.csv [--piecewise|--auto]
-  #|  align-sessions REFERENCE.csv DEVICE.csv NEW_TIMELINE.csv [--piecewise|--auto]
-  #|  verify REFERENCE.csv DEVICE.csv
-  #|  match-edges REFERENCE.csv DEVICE.csv ANCHORS.csv TOLERANCE_MS
-  #|  probe-edges REFERENCE.csv DEVICE.csv [ANCHORS.csv] --max-rate-ppm NUMBER [--min-shared N] [--anchor-error-ms NUMBER]
-  #|  verify-edges REFERENCE.csv DEVICE.csv ANCHORS.csv TOLERANCE_MS
-  #|  align-edges REFERENCE.csv DEVICE.csv ANCHORS.csv TOLERANCE_MS NEW_TIMELINE.csv [--piecewise|--auto]
-  #|  apply MODEL.json DEVICE.csv NEW_TIMELINE.csv
-  #|  check-model MODEL.json REFERENCE.csv DEVICE.csv [--max-error-ms NUMBER]
-  #|  audit MODEL.json CHECK_REF.csv CHECK_DEV.csv --max-error-ms NUMBER [--independent]
-  #|  explain MODEL.json CHECK_REF.csv CHECK_DEV.csv --event N --max-error-ms NUMBER [--independent]
-  #|  diff OLD.json NEW.json CHECK_REF.csv CHECK_DEV.csv --max-error-ms NUMBER [--independent]
-  #|  audit, explain and diff accept --training REF.csv DEV.csv, --events DEVICE.csv and --session ID.
-  #|  trace-sync REFERENCE MARKS.csv CLOCK TIME_S --max-rate-ppm P --max-error-ms E [--anchor-error-ms J]
-  #|  sync REFERENCE MARKS.csv EVENTS.csv [NEW_TIMELINE.csv] --max-rate-ppm P --max-error-ms E [--anchor-error-ms J] [--html|--summary]
-  #|  network MARKS.csv QUERIES.csv --max-rate-ppm P [--anchor-error-ms J] [--html]
-  #|  inspect-staging DIRECTORY
-  #|  verify-receipt REPORT.json TIMELINE.csv
-  #|  --version
-  #|Strict: --strict --max-error-ms NUMBER [--evidence REFERENCE.csv DEVICE.csv | --independent]
-  #|  --min-shared N, --min-coverage FRACTION, --min-span-s SECONDS, --max-gap-s SECONDS, --anchor-error-ms NUMBER
-  #|Options: --config FILE, --max-rate-ppm NUMBER, --refine, --extrapolate-s NUMBER, --portable-output, --receipt
+priv enum DeliveryState {
+  NoTimeline
+  FilePublished
+  StagedBundle(Stage)
+}
 
 ///|
 priv struct CommandOptions {
@@ -35,10 +13,13 @@ priv struct CommandOptions {
   edge : @clock.EdgeMatchingOptions
   max_error_ms : Double?
   portable_output : Bool
+  report_out : String?
+  details : Bool
   summary : Bool
   html : Bool
   receipt : Bool
-  mut published : Bool
+  bundle_out : String?
+  mut delivery : DeliveryState
   strict : @clock.AuditPolicy?
   probe : @clock.AuditPolicy?
   evidence : (String, String)?
@@ -95,6 +76,9 @@ fn parse_options(
   let mut edge = @clock.EdgeMatchingOptions::default()
   let mut max_error_ms = None
   let mut portable_output = false
+  let mut report_out = None
+  let mut bundle_out = None
+  let mut details = false
   let mut receipt = false
   let inspect_saved = command == "audit" ||
     command == "explain" ||
@@ -118,6 +102,16 @@ fn parse_options(
   let probe = command == "probe-edges" || network
   let mut options = true
   let mut i = 0
+  // Consume option operands here, before considering option-like names
+  // or a literal -- as new tokens. A missing value always identifies its flag.
+  fn take(flag : String) -> String raise @clock.ClockError {
+    guard i < args.length() else {
+      raise @clock.InvalidInput(flag, "Missing option value")
+    }
+    let value = args[i]
+    i += 1
+    value
+  }
   while i < args.length() {
     let arg = args[i]
     i += 1
@@ -125,7 +119,7 @@ fn parse_options(
       paths.push(arg)
       continue
     }
-    if arg == "--" {
+    if arg == "--" && command != "demo" {
       options = false
       continue
     }
@@ -142,38 +136,40 @@ fn parse_options(
       "--auto" if accepts_mode => mode = Auto
       "--piecewise" if accepts_mode => mode = Piecewise
       "--summary" if joint => summary = true
-      "--html" if network && !trace => html = true
-      "--receipt" if accepts_output || joint => receipt = true
-      "--portable-output" if accepts_output || joint => portable_output = true
-      "--refine" if accepts_edge => edge = { ..edge, refine: true, }
-      "--max-error-ms" if accepts_audit || joint || trace => {
-        guard i < args.length() else {
-          raise @clock.InvalidInput(arg, "Missing option value")
+      "--html" if (network && !trace) || command == "demo" => html = true
+      "--details" if command == "inspect-staging" => details = true
+      "--report-out" => report_out = Some(report_file(take(arg)))
+      "--bundle-out" if accepts_output || joint => {
+        let dir = take(arg)
+        guard !dir.trim().is_empty() && !dir.has_prefix("--") else {
+          raise @clock.InvalidInput(
+            arg, "Expected a new directory, use ./ for a name beginning with --",
+          )
         }
-        max_error_ms = Some(parse_number(args[i], arg))
-        i += 1
+        bundle_out = Some(dir)
       }
+      "--receipt" if accepts_output || joint => receipt = true
+      "--portable-output" => portable_output = true
+      "--refine" if accepts_edge => edge = { ..edge, refine: true, }
+      "--max-error-ms" if accepts_audit || joint || trace =>
+        max_error_ms = Some(parse_number(take(arg), arg))
       "--strict" if accepts_audit => strict = true
       "--events" | "--session" if inspect_saved => {
-        guard i < args.length() && !args[i].trim().is_empty() else {
+        let value = take(arg)
+        guard !value.trim().is_empty() else {
           raise @clock.InvalidInput(arg, "Missing option value")
         }
         if arg == "--events" {
-          event_path = Some(args[i])
+          event_path = Some(value)
         } else {
-          session_id = Some(args[i].trim().to_owned())
+          session_id = Some(value.trim().to_owned())
         }
-        i += 1
       }
       "--event" if command == "explain" => {
-        guard i < args.length() else {
-          raise @clock.InvalidInput(arg, "Missing event number")
-        }
-        let n = @string.parse_int(args[i][:], radix=10) catch {
+        let n = @string.parse_int(take(arg)[:], radix=10) catch {
           _ => raise @clock.InvalidInput(arg, "Expected a positive integer")
         }
         event_number = Some(n)
-        i += 1
       }
       "--independent" if command == "check-model" || inspect_saved => {
         needs_strict = true
@@ -184,16 +180,14 @@ fn parse_options(
           arg == "--training" &&
           (inspect_saved || command == "check-model" || command == "apply")
         ) => {
-        guard i + 1 < args.length() else {
-          raise @clock.InvalidInput(arg, "Expected reference and device files")
-        }
+        let reference = take(arg)
+        let device = take(arg)
         if arg == "--training" {
-          training = Some((args[i], args[i + 1]))
+          training = Some((reference, device))
         } else {
-          evidence = Some((args[i], args[i + 1]))
+          evidence = Some((reference, device))
           gates = { ..gates, independent: true, }
         }
-        i += 2
         needs_strict = true
       }
       "--min-shared"
@@ -205,26 +199,14 @@ fn parse_options(
           probe &&
           ((!network && arg == "--min-shared") || arg == "--anchor-error-ms")
         ) => {
-        guard i < args.length() else {
-          raise @clock.InvalidInput(arg, "Missing option value")
-        }
         needs_strict = true
-        gates = update_gate(gates, arg, args[i])
-        i += 1
+        gates = update_gate(gates, arg, take(arg))
       }
-      "--config" if accepts_config => {
-        guard i < args.length() else {
-          raise @clock.InvalidInput(arg, "Missing option value")
-        }
-        config = @clock.read_calibration_options(read_json(args[i]))
-        i += 1
-      }
+      "--config" if accepts_config =>
+        config = @clock.read_calibration_options(read_json(take(arg)))
       "--max-rate-ppm" | "--extrapolate-s" if accepts_edge ||
         ((accepts_audit || probe) && arg == "--max-rate-ppm") => {
-        guard i < args.length() else {
-          raise @clock.InvalidInput(arg, "Missing option value")
-        }
-        let number = parse_number(args[i], arg)
+        let number = parse_number(take(arg), arg)
         if arg == "--max-rate-ppm" {
           if !accepts_edge {
             needs_strict = true
@@ -234,7 +216,6 @@ fn parse_options(
         } else {
           edge = { ..edge, extrapolate_s: number, }
         }
-        i += 1
       }
       _ => raise @clock.InvalidInput(arg, "Unsupported option for \{command}")
     }
@@ -243,6 +224,31 @@ fn parse_options(
     !strict &&
     !probe {
     raise @clock.InvalidInput(command, "Audit options require --strict")
+  }
+  guard !portable_output || accepts_output || joint || report_out is Some(_) else {
+    raise @clock.InvalidInput("--portable-output", "Expected an output file")
+  }
+  if bundle_out is Some(dir) {
+    guard !portable_output && report_out is None && !html else {
+      raise @clock.InvalidInput(
+        "--bundle-out", "Cannot combine with --report-out, --portable-output or --html",
+      )
+    }
+    let inputs = match command {
+      "align-edges" => 4
+      "sync" => 3
+      _ => 2
+    }
+    guard paths.length() == inputs else {
+      raise @clock.InvalidInput(
+        "--bundle-out",
+        "Expected \{inputs} inputs and no separate CSV output",
+      )
+    }
+    // The regular command handlers consume the selected destination in
+    // the same position. Only publish_csv may route it to the filesystem.
+    paths.push(dir)
+    receipt = true
   }
   let strict = if strict {
     guard max_error_ms is Some(limit) else {
@@ -259,10 +265,13 @@ fn parse_options(
     edge,
     max_error_ms,
     portable_output,
+    report_out,
+    details,
     receipt,
     summary,
     html,
-    published: false,
+    bundle_out,
+    delivery: NoTimeline,
     strict,
     probe: if probe {
       Some(gates)

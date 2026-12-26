@@ -116,16 +116,23 @@ extern "js" fn check_directory(
   #|         return {base,fd};
   #|       } catch (e) { fs.closeSync(fd); throw e; }
   #|     };
-  #|     return {name, openParent, checkParent};
+  #|     return {name, original, openParent, checkParent};
   #|   } catch(e) { return {error:e.message || e.code || 'I/O failure'}; }
   #| }
 
 ///|
-extern "js" fn begin_stage(
+fn begin_stage(directory : CheckedDirectory, digest : Bool) -> Stage {
+  open_stage(directory, digest, owner_record)
+}
+
+///|
+#borrow(format_note)
+extern "js" fn open_stage(
   directory : CheckedDirectory,
   digest : Bool,
+  format_note : (Int32, String, String) -> String,
 ) -> Stage =
-  #| (directory, digest) => {
+  #| (directory, digest, formatNote) => {
   #|   const fs = process.getBuiltinModule('node:fs');
   #|   const p = process.getBuiltinModule('node:path');
   #|   const s = { fs, size:0, directory:null };
@@ -151,38 +158,75 @@ extern "js" fn begin_stage(
   #|     s.directory = fd;
   #|     s.target = p.join(base,name);
   #|     if (fs.lstatSync(s.target,{throwIfNoEntry:false})) throw Error('EEXIST: output already exists');
-  #|     if (digest) s.hash = process.getBuiltinModule('node:crypto').createHash('sha256');
-  #|     s.checkDigest = fd => {
-  #|       if (!digest) return;
-  #|       const hash = process.getBuiltinModule('node:crypto').createHash('sha256');
-  #|       const buffer = Buffer.allocUnsafe(Math.min(65536,s.size));
-  #|       for (let pos = 0; pos < s.size;) {
-  #|         const n = fs.readSync(fd,buffer,0,Math.min(buffer.length,s.size-pos),pos);
-  #|         if (!(n > 0)) throw Error('short read during receipt verification');
-  #|         hash.update(buffer.subarray(0,n));
-  #|         pos += n;
+  #|     // Both members of a bundle use exactly the same descriptor,
+  #|     // hashing and short-write checks as the single-file path.
+  #|     s.openPayload = (file,name) => {
+  #|       file.fs = fs;
+  #|       file.writeAll = s.writeAll;
+  #|       s.checkFolder();
+  #|       if (digest) file.hash = process.getBuiltinModule('node:crypto').createHash('sha256');
+  #|       file.checkDigest = fd => {
+  #|         if (!digest) return;
+  #|         const hash = process.getBuiltinModule('node:crypto').createHash('sha256');
+  #|         const buffer = Buffer.allocUnsafe(Math.min(65536,file.size));
+  #|         for (let pos = 0; pos < file.size;) {
+  #|           const n = fs.readSync(fd,buffer,0,Math.min(buffer.length,file.size-pos),pos);
+  #|           if (!(n > 0)) throw Error('short read during receipt verification');
+  #|           hash.update(buffer.subarray(0,n));
+  #|           pos += n;
+  #|         }
+  #|         if (hash.digest('hex') !== file.checksum) throw Error('receipt checksum mismatch');
+  #|       };
+  #|       file.source = p.join(s.folder,name);
+  #|       file.fd = fs.openSync(file.source,'wx+',0o600);
+  #|       file.identity = fdstat(file.fd);
+  #|       file.verify = () => {
+  #|         s.checkFolder();
+  #|         s.checkFile(file.source,file.identity);
+  #|         const current = fdstat(file.fd);
+  #|         if (current.size !== BigInt(file.size) || current.nlink !== 1n)
+  #|           throw Error('staged file size or link count changed');
+  #|       };
+  #|     };
+  #|     s.closePayload = file => {
+  #|       if (file.fd === undefined) return;
+  #|       const fd = file.fd;
+  #|       file.fd = undefined;
+  #|       fs.closeSync(fd);
+  #|     };
+  #|     s.removeNote = () => {
+  #|       if (s.noteFd !== undefined) {
+  #|         const fd = s.noteFd;
+  #|         s.noteFd = undefined;
+  #|         fs.closeSync(fd);
   #|       }
-  #|       if (hash.digest('hex') !== s.checksum) throw Error('receipt checksum mismatch');
+  #|       if (s.noteIdentity) {
+  #|         s.checkFolder();
+  #|         s.checkFile(s.note,s.noteIdentity);
+  #|         fs.unlinkSync(s.note);
+  #|         s.noteIdentity = undefined;
+  #|       }
   #|     };
   #|     s.checkParent();
   #|     s.folder = fs.mkdtempSync(p.join(base,'.moonclocksync-'));
-  #|     const folderStat = stat(s.folder);
+  #|     const folderStat = s.folderStat = stat(s.folder);
   #|     s.checkFolder = () => {
   #|       s.checkParent();
   #|       const dir = stat(s.folder);
   #|       if (!dir.isDirectory() || !same(dir,folderStat)) throw Error('staging directory replaced');
   #|     };
-  #|     s.checkFolder();
-  #|     s.source = p.join(s.folder,'timeline.csv');
-  #|     s.fd = fs.openSync(s.source,'wx+',0o600);
-  #|     s.identity = fdstat(s.fd);
-  #|     s.verify = () => {
+  #|     s.openPayload(s, 'timeline.csv');
+  #|     // A bounded diagnostic hint only. This is not part of the output
+  #|     // data, checksum or durability guarantee. Keep its handle until
+  #|     // cleanup so a replaced path cannot reuse the held file identity.
+  #|     const note = formatNote(process.pid, name, s.identity.dev + ':' + s.identity.ino);
+  #|     if (note) {
   #|       s.checkFolder();
-  #|       s.checkFile(s.source,s.identity);
-  #|       const current = fdstat(s.fd);
-  #|       if (current.size !== BigInt(s.size) || current.nlink > 1n)
-  #|         throw Error('staged file size or link count changed');
-  #|     };
+  #|       s.note = p.join(s.folder,'owner');
+  #|       s.noteFd = fs.openSync(s.note,'wx',0o600);
+  #|       s.noteIdentity = fdstat(s.noteFd);
+  #|       s.writeAll(s.noteFd,Buffer.from(note,'utf8'));
+  #|     }
   #|   } catch(e) { s.error = (e.message || e.code || 'I/O failure'); }
   #|   return s;
   #| }
@@ -263,15 +307,19 @@ extern "js" fn Stage::exclusive_copy(self : Stage) -> String =
 extern "js" fn Stage::cleanup(self : Stage) -> String =
   #| s => {
   #|   try {
-  #|     if (s.fd !== undefined) s.fs.closeSync(s.fd);
-  #|     if (s.folder) {
+  #|     if (!s.folder || s.renamed) return '';
+  #|     try {
+  #|       try { s.closePayload(s); }
+  #|       finally { if (s.report) s.closePayload(s.report); }
+  #|     } finally { s.removeNote(); }
+  #|     for (const file of [s.report,s]) {
+  #|       if (!file?.identity) continue;
   #|       s.checkFolder();
-  #|       if (s.identity) {
-  #|         s.checkFile(s.source,s.identity);
-  #|         s.fs.unlinkSync(s.source);
-  #|       }
-  #|       s.fs.rmdirSync(s.folder);
+  #|       s.checkFile(file.source,file.identity);
+  #|       s.fs.unlinkSync(file.source);
   #|     }
+  #|     s.checkFolder();
+  #|     s.fs.rmdirSync(s.folder);
   #|     return '';
   #|   } catch(e) { return e.message || e.code || 'I/O failure'; }
   #| }

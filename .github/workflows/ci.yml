@@ -36,6 +36,7 @@ jobs:
           moon fmt --check
           moon check --deny-warn --target all
           moon info
+          node scripts/check-api.mjs
           git diff --exit-code -- '*.mbti'
       - name: Multi-backend tests and pure MoonBit example
         shell: bash
@@ -50,6 +51,7 @@ jobs:
           moon run examples/network --target native
           moon run examples/sync --target native
           moon run examples/snapshot --target native
+          moon run examples/align --target native
           mkdir -p artifacts
           moon run --target wasm-gc tests/acceptance > artifacts/acceptance.json
           moon run --target wasm-gc tests/reference > artifacts/reference.json
@@ -61,13 +63,17 @@ jobs:
       - name: Coverage budget, docs, oracle, CLI, and consistency manifest
         shell: bash
         run: |
-          node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs tests/benchmark-check.test.mjs tests/version-check.test.mjs tests/snapshot-benchmark.test.mjs
+          node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs tests/benchmark-check.test.mjs tests/version-check.test.mjs tests/snapshot-benchmark.test.mjs tests/api-check.test.mjs
           python tests/test_install_ci_toolchain.py
           python tests/test_fetch_ibl.py
           python tests/test_fetch_atlas.py
           node scripts/coverage.mjs
           node tests/readme-check.mjs
           node tests/demo-check.mjs
+          node tests/help-check.mjs
+          node tests/report-output.mjs
+          node tests/bundle-output.mjs
+          node tests/staging-check.mjs
           python tests/oracle.py
           python scripts/test_cli.py
           node tests/consistency.mjs

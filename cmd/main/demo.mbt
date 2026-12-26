@@ -87,7 +87,7 @@ let demo_before_command : String = "moon run --target js cmd/main -- sync PLC ex
 ///|
 let demo_export_command : String = "moon run --target js cmd/main -- sync PLC examples/sync-marks.csv examples/sync-events.csv demo-timeline.csv" +
   demo_flags +
-  " --receipt > demo-receipt.json"
+  " --receipt --report-out demo-receipt.json"
 
 ///|
 let demo_verify_command : String = "moon run --target js cmd/main -- verify-receipt demo-receipt.json demo-timeline.csv"

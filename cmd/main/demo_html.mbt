@@ -36,7 +36,7 @@ fn demo_html(d : DemoResult) -> String {
     $|\{joint_timeline(d.after)}
     $|</div></div>
     $|<article class="commands"><details><summary>在源码目录复现并核验交付<span class="arrow">⌄</span></summary><section>
-    $|<p>内置演示不写文件。以下命令使用源码中的 CSV。请在运行前确认 demo-timeline.csv 和 demo-receipt.json 都不存在，Shell 重定向会覆盖同名文件。</p>
+    $|<p>以下命令使用源码中的 CSV。请为时间轴和报告分别使用新的文件名。若导出中途失败，先核对两个文件是否已生成。</p>
     $|<p>1. 复现冲突，预期退出码 4</p><pre><code>\{html_text(demo_before_command)}</code></pre>
     $|<p>2. 使用已知正确的对照导出时间轴和回执</p><pre><code>\{html_text(demo_export_command)}</code></pre>
     $|<p>3. 复核字节数与 SHA-256，预期 passed 为 true</p><pre><code>\{html_text(demo_verify_command)}</code></pre></section></details></article>

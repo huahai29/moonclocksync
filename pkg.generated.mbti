@@ -7,6 +7,8 @@ import {
 }
 
 // Values
+pub fn align_logs(Array[Event], Array[Event], mode? : CalibrationMode, options? : CalibrationOptions, policy? : AuditPolicy, evidence? : (Array[Event], Array[Event])) -> LogAlignment raise ClockError
+
 pub fn align_session_chunks(SessionLog, SessionLog, mode? : CalibrationMode, options? : CalibrationOptions, policy? : AuditPolicy, evidence? : (SessionLog, SessionLog)) -> (SessionReport, Iter[String]?) raise ClockError
 
 pub fn align_sessions(SessionLog, SessionLog, mode? : CalibrationMode, options? : CalibrationOptions, policy? : AuditPolicy, evidence? : (SessionLog, SessionLog)) -> SessionAlignment raise ClockError
@@ -509,6 +511,12 @@ pub struct JointReport {
 }
 pub fn JointReport::timeline_chunks(Self) -> Iter[String] raise ClockError
 pub fn JointReport::to_json(Self) -> @json.Json
+
+pub struct LogAlignment {
+  calibration : Calibration
+  audit : AuditReport?
+  timeline : Iter[String]?
+}
 
 #derive(@json.ToJson)
 pub struct MarkerGrid {

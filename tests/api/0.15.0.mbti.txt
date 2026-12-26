@@ -1,0 +1,719 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "huahai29/moonclocksync"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn align_session_chunks(SessionLog, SessionLog, mode? : CalibrationMode, options? : CalibrationOptions, policy? : AuditPolicy, evidence? : (SessionLog, SessionLog)) -> (SessionReport, Iter[String]?) raise ClockError
+
+pub fn align_sessions(SessionLog, SessionLog, mode? : CalibrationMode, options? : CalibrationOptions, policy? : AuditPolicy, evidence? : (SessionLog, SessionLog)) -> SessionAlignment raise ClockError
+
+pub fn audit_events(ClockModel, Array[Event], Array[Event], Array[Event], AuditPolicy, training? : (Array[Event], Array[Event]), session_id? : String, reported_training_breaks? : Int32, require_training? : Bool) -> AuditedEvents raise ClockError
+
+pub fn audit_model(ClockModel, Array[Event], Array[Event], AuditPolicy, training? : (Array[Event], Array[Event])) -> AuditReport raise ClockError
+
+pub fn audit_sessions(Map[String, AuditSource], SessionLog, SessionLog, AuditPolicy, events? : SessionLog, training? : (SessionLog, SessionLog)) -> SessionAudit raise ClockError
+
+pub fn bound_delays(ArrayView[ClockMark], ArrayView[DelayQuery], Double, anchor_error_ms? : Double) -> NetworkReport raise ClockError
+
+pub fn bound_delays_csv(String, String, Double, anchor_error_ms? : Double) -> NetworkReport raise ClockError
+
+pub fn calibrate(Array[Event], Array[Event]) -> Calibration raise ClockError
+
+pub fn calibrate_auto(Array[Event], Array[Event]) -> Calibration raise ClockError
+
+pub fn calibrate_configured(Array[Event], Array[Event], CalibrationMode, CalibrationOptions) -> Calibration raise ClockError
+
+pub fn calibrate_piecewise(Array[Event], Array[Event]) -> Calibration raise ClockError
+
+pub fn check_model(ClockModel, Array[Event], Array[Event], max_error_ms? : Double) -> ModelCheck raise ClockError
+
+pub fn diff_models(AuditSource, AuditSource, Array[Event], Array[Event], Array[Event], AuditPolicy, session_id? : String, max_changes? : Int32, training? : (Array[Event], Array[Event])) -> ModelDiff raise ClockError
+
+pub fn match_edges(EdgeTrace, EdgeTrace, Array[PulseAnchor], Double) -> EdgeMatch raise ClockError
+
+pub fn match_edges_configured(EdgeTrace, EdgeTrace, Array[PulseAnchor], Double, EdgeMatchingOptions) -> EdgeMatch raise ClockError
+
+pub fn plan_sync(Double, Double, Double, anchor_error_ms? : Double, model_margin_ms? : Double, max_consecutive_losses? : Int32, min_shared? : Int32, markers? : Int32) -> SyncPlan raise ClockError
+
+pub fn probe_edges(EdgeTrace, EdgeTrace, Double, min_shared? : Int32, anchor_error_ms? : Double, required? : Array[PulseAnchor]) -> PairingSearch raise ClockError
+
+pub fn provenance_json() -> @json.Json
+
+pub fn read_audit_source(@json.Json) -> AuditSource raise ClockError
+
+pub fn read_calibration_options(@json.Json) -> CalibrationOptions raise ClockError
+
+pub fn read_clock_marks_with_lines(String) -> Array[(ClockMark, Int32)] raise ClockError
+
+pub fn read_clock_model(@json.Json) -> ClockModel raise ClockError
+
+pub fn read_device_log(String, source? : String) -> Array[Event] raise ClockError
+
+pub fn read_edge_log(String, source? : String) -> EdgeTrace raise ClockError
+
+pub fn read_edge_log_chunks(() -> String? raise ClockError, source? : String) -> EdgeTrace raise ClockError
+
+pub fn read_log(String, source? : String) -> Array[Event] raise ClockError
+
+pub fn read_log_chunks(() -> String? raise ClockError, source? : String, require_pulse_id? : Bool) -> Array[Event] raise ClockError
+
+pub fn read_pulse_anchors(String, source? : String) -> Array[PulseAnchor] raise ClockError
+
+pub fn read_pulse_anchors_chunks(() -> String? raise ClockError, source? : String) -> Array[PulseAnchor] raise ClockError
+
+pub fn read_session_log(String, source? : String) -> SessionLog raise ClockError
+
+pub fn read_session_log_chunks(() -> String? raise ClockError, source? : String) -> SessionLog raise ClockError
+
+pub fn read_session_sources(@json.Json) -> Map[String, AuditSource] raise ClockError
+
+pub fn sync_clocks(ArrayView[ClockMark], ArrayView[ClockEvent], String, Double, Double, anchor_error_ms? : Double) -> JointReport raise ClockError
+
+pub fn sync_clocks_csv(String, String, String, Double, Double, anchor_error_ms? : Double) -> JointReport raise ClockError
+
+pub fn timeline_chunks(Array[Event], Array[Event], ClockModel) -> Iter[String] raise ClockError
+
+pub fn timeline_csv(Array[Event], Array[Event], ClockModel) -> String raise ClockError
+
+pub fn verify(Array[Event], Array[Event]) -> Verification raise ClockError
+
+pub fn verify_configured(Array[Event], Array[Event], CalibrationOptions) -> Verification raise ClockError
+
+pub fn version() -> String
+
+// Errors
+pub(all) suberror ClockError {
+  InvalidInput(String, String)
+  CalibrationError(String)
+}
+
+// Types and methods
+#derive(@json.ToJson)
+pub struct AnchorGap {
+  start_device_s : Double
+  end_device_s : Double
+  duration_s : Double
+}
+pub fn AnchorGap::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub(all) struct AuditPolicy {
+  max_error_ms : Double
+  independent : Bool
+  min_shared : Int32
+  min_coverage : Double
+  min_span_s : Double
+  max_gap_s : Double?
+  max_rate_ppm : Double?
+  anchor_error_ms : Double
+}
+pub fn AuditPolicy::new(Double, independent? : Bool) -> Self
+pub fn AuditPolicy::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct AuditReport {
+  status : AuditStatus
+  reasons : Array[String]
+  policy : AuditPolicy
+  support : AuditSupport
+  check : ModelCheck?
+  continuity : ClockContinuity
+  training_continuity : ClockContinuity?
+  training_checked : Bool
+  reported_training_breaks : Int32?
+  session_id : String?
+  events : EventSummary
+}
+pub fn AuditReport::to_json(Self) -> @json.Json
+
+pub struct AuditSource {
+  model : ClockModel
+  reported_breaks : Int32?
+  needs_training : Bool
+}
+pub fn AuditSource::audit(Self, Array[Event], Array[Event], Array[Event], AuditPolicy, session_id? : String, training? : (Array[Event], Array[Event])) -> AuditedEvents raise ClockError
+pub fn AuditSource::new(ClockModel) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AuditStatus {
+  Passed
+  Exceeded
+  Insufficient
+}
+pub impl @json.ToJson for AuditStatus
+
+#derive(@json.ToJson)
+pub struct AuditSupport {
+  shared : Int32
+  reference_fraction : Double
+  device_fraction : Double
+  reference_span_s : Double
+  device_span_s : Double
+  largest_gap_s : Double
+}
+pub fn AuditSupport::to_json(Self) -> @json.Json
+
+pub struct AuditedEvents {
+  report : AuditReport
+  events : Array[EventAssessment]
+}
+pub fn AuditedEvents::explain(Self, Int32) -> EventAssessment raise ClockError
+pub fn AuditedEvents::guidance(Self, Int32) -> EventGuidance raise ClockError
+
+#derive(@json.ToJson)
+pub struct Calibration {
+  model : ClockModel
+  drift_ppm : Double
+  matched_pulses : Int32
+  reference_only_pulses : Int32
+  device_only_pulses : Int32
+  rejected_ids : Array[String]
+  outlier_cutoff_ms : Double?
+  inlier_min_device_time_s : Double
+  inlier_max_device_time_s : Double
+  coverage : CalibrationCoverage
+  continuity : ClockContinuity
+  auto_selection : ModelSelection?
+}
+pub fn Calibration::audit(Self, Array[Event], Array[Event], AuditPolicy, training~ : (Array[Event], Array[Event]), session_id? : String) -> AuditReport raise ClockError
+pub fn Calibration::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct CalibrationCoverage {
+  usable_pulses : Int32
+  median_anchor_spacing_s : Double
+  largest_anchor_gap : AnchorGap
+  long_gap_threshold_s : Double?
+  long_gaps : Int32
+  device_rows_before : Int32
+  device_rows_after : Int32
+  device_rows_in_long_gaps : Int32
+  device_rows_in_knotted_region : Int32?
+  max_before_s : Double
+  max_after_s : Double
+  max_event_before_s : Double
+  max_event_after_s : Double
+}
+pub fn CalibrationCoverage::to_json(Self) -> @json.Json
+
+pub(all) enum CalibrationMode {
+  Linear
+  Piecewise
+  Auto
+}
+
+#derive(@json.ToJson)
+pub(all) struct CalibrationOptions {
+  mad_multiplier : Double
+  outlier_floor_ms : Double
+  window_count : Int32?
+  min_window_pulses : Int32
+  long_gap_multiplier : Double
+  auto_min_p95_ratio : Double
+  auto_min_p95_ms : Double
+  local_end_rates : Bool
+}
+pub fn CalibrationOptions::default() -> Self
+pub fn CalibrationOptions::from_json(@json.Json, @json.DecodeContext) -> Self raise @json.JsonDecodeError
+pub fn CalibrationOptions::to_json(Self) -> @json.Json
+pub impl @json.FromJson for CalibrationOptions
+
+#derive(@json.ToJson)
+pub struct ClockBreak {
+  before_id : String
+  after_id : String
+  kind : String
+  before_device_s : Double
+  after_device_s : Double
+  before_reference_s : Double
+  after_reference_s : Double
+}
+pub fn ClockBreak::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct ClockContinuity {
+  breaks : Int32
+  first_break : ClockBreak?
+}
+pub fn ClockContinuity::to_json(Self) -> @json.Json
+
+pub(all) struct ClockEvent {
+  id : String
+  clock : String
+  time_s : Double
+}
+
+#derive(@json.ToJson)
+pub struct ClockFault {
+  clock : String
+  reason : String
+  from_pulse : String
+  to_pulse : String
+  from_s : Double
+  to_s : Double
+  excess_ms : Double?
+}
+pub fn ClockFault::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct ClockHealth {
+  clock : String
+  marks : Int32
+  shared_with_reference : Int32
+  diagnosis : String
+  correction_ppm : Double?
+}
+pub fn ClockHealth::to_json(Self) -> @json.Json
+
+pub(all) struct ClockMark {
+  clock : String
+  pulse_id : String
+  time_s : Double
+}
+
+#derive(@json.ToJson)
+pub struct ClockModel {
+  device_origin_s : Double
+  reference_origin_s : Double
+  rate : Double
+  correction_knots : ReadOnlyArray[CorrectionKnot]
+  start_rate : Double?
+  end_rate : Double?
+}
+pub fn ClockModel::apply(Self, Double) -> Double
+pub fn ClockModel::apply_many(Self, ArrayView[Double]) -> Array[Double] raise ClockError
+pub fn ClockModel::from_json(@json.Json, @json.DecodeContext) -> Self raise @json.JsonDecodeError
+pub fn ClockModel::invert(Self, Double) -> Double raise ClockError
+pub fn ClockModel::invert_many(Self, ArrayView[Double]) -> Array[Double] raise ClockError
+pub fn ClockModel::to_json(Self) -> @json.Json
+pub impl @json.FromJson for ClockModel
+
+#derive(@json.ToJson)
+pub struct CorrectionKnot {
+  device_time_s : Double
+  correction_s : Double
+}
+pub fn CorrectionKnot::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct DelayBound {
+  query : DelayQuery
+  status : AuditStatus
+  reason : String
+  lower_ms : Double?
+  upper_ms : Double?
+  lower_path : Array[Int32]
+  upper_path : Array[Int32]
+}
+pub fn DelayBound::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub(all) struct DelayQuery {
+  id : String
+  from_clock : String
+  from_s : Double
+  to_clock : String
+  to_s : Double
+  min_ms : Double
+  max_ms : Double
+}
+pub fn DelayQuery::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct EdgeInterval {
+  first : PulseAnchor
+  last : PulseAnchor
+  reference_span_s : Double
+  device_span_s : Double
+  rate_ppm : Double?
+}
+pub fn EdgeInterval::to_json(Self) -> @json.Json
+
+pub struct EdgeMatch {
+  reference : Array[Event]
+  device : Array[Event]
+  report : EdgeMatchReport
+}
+
+#derive(@json.ToJson)
+pub struct EdgeMatchCounts {
+  pulses : Int32
+  outside_anchor_span : Int32
+  no_candidate : Int32
+  ambiguous : Int32
+}
+pub fn EdgeMatchCounts::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct EdgeMatchReport {
+  tolerance_ms : Double
+  trusted_pairs : Int32
+  inferred_pairs : Int32
+  max_inferred_residual_ms : Double?
+  extrapolated_pairs : Int32
+  intervals : Array[EdgeInterval]
+  phase_alternatives : Array[PhaseAlternative]
+  reference : EdgeMatchCounts
+  device : EdgeMatchCounts
+}
+pub fn EdgeMatchReport::to_json(Self) -> @json.Json
+
+pub(all) struct EdgeMatchingOptions {
+  refine : Bool
+  extrapolate_s : Double
+  max_rate_ppm : Double?
+}
+pub fn EdgeMatchingOptions::default() -> Self
+
+pub struct EdgeTrace {
+  // private fields
+}
+pub fn EdgeTrace::from_pulse_times(Array[Double]) -> Self raise ClockError
+
+#derive(@json.ToJson)
+pub struct ErrorBounds {
+  earliest_s : Double
+  latest_s : Double
+  minimax_error_ms : Double
+  best_error_ms : Double
+  worst_error_ms : Double
+}
+pub fn ErrorBounds::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct ErrorSummary {
+  median_ms : Double
+  p95_ms : Double
+  max_ms : Double
+}
+pub fn ErrorSummary::to_json(Self) -> @json.Json
+
+pub struct Event {
+  pulse_id : String
+  time_s : Double
+  label : String
+}
+pub fn Event::new(Double, pulse_id? : String, label? : String) -> Self raise ClockError
+
+#derive(@json.ToJson)
+pub struct EventAssessment {
+  number : Int32
+  session_id : String?
+  label : String
+  device_time_s : Double
+  aligned_time_s : Double
+  left : EvidenceAnchor?
+  right : EvidenceAnchor?
+  position : String
+  gap_s : Double?
+  extrapolation_s : Double?
+  bounds : ErrorBounds?
+  status : AuditStatus
+  reason : String
+}
+pub fn EventAssessment::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct EventChange {
+  number : Int32
+  label : String
+  device_time_s : Double
+  previous_s : Double
+  current_s : Double
+  shift_ms : Double
+  previous_status : AuditStatus
+  current_status : AuditStatus
+  previous_worst_ms : Double?
+  current_worst_ms : Double?
+}
+pub fn EventChange::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct EventGuidance {
+  action : String
+  target_device_s : Double?
+  search_from_s : Double?
+  search_to_s : Double?
+  max_distance_s : Double?
+  max_offset_mismatch_at_target_ms : Double?
+}
+pub fn EventGuidance::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct EventSummary {
+  total : Int32
+  passed : Int32
+  exceeded : Int32
+  insufficient : Int32
+  worst : EventAssessment?
+  first_issue : EventAssessment?
+}
+pub fn EventSummary::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct EvidenceAnchor {
+  pulse_id : String
+  device_time_s : Double
+  reference_time_s : Double
+}
+pub fn EvidenceAnchor::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct Holdout {
+  training_count : Int32
+  test_count : Int32
+  offset_only : ErrorSummary?
+  offset_only_unavailable : String?
+  offset_and_drift : ErrorSummary?
+  offset_and_drift_unavailable : String?
+  screened_linear : ErrorSummary?
+  screened_unavailable : String?
+  screened_training_pulses : Int32?
+  tested_before_anchor_s : Double?
+  tested_after_anchor_s : Double?
+  piecewise : ErrorSummary?
+  piecewise_unavailable : String?
+}
+pub fn Holdout::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct JointEvent {
+  id : String
+  clock : String
+  device_time_s : Double
+  aligned_time_s : Double
+  earliest_s : Double
+  latest_s : Double
+  worst_error_ms : Double
+  status : AuditStatus
+}
+pub fn JointEvent::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct JointReport {
+  reference : String
+  max_rate_ppm : Double
+  max_error_ms : Double
+  anchor_error_ms : Double
+  status : AuditStatus
+  reason : String
+  devices : Array[ClockHealth]
+  faults : Array[ClockFault]
+  conflict : Array[NetworkNode]
+  repair_candidates : Array[String]
+  events : ArrayView[JointEvent]
+}
+pub fn JointReport::timeline_chunks(Self) -> Iter[String] raise ClockError
+pub fn JointReport::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct MarkerGrid {
+  markers : Int32
+  min_retained : Int32
+  period_floor_s : Double
+  period_upper_s : Double
+  worst_gap_upper_s : Double
+  worst_error_ms : Double
+  within_budget : Bool
+  enough_markers : Bool
+}
+pub fn MarkerGrid::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct ModelCheck {
+  matched_pulses : Int32
+  reference_only_pulses : Int32
+  device_only_pulses : Int32
+  errors : ErrorSummary
+  worst_pulse : PulseError
+  max_error_ms : Double?
+  exceeded_pulses : Int32?
+  passed : Bool?
+}
+pub fn ModelCheck::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct ModelDiff {
+  previous : AuditReport
+  current : AuditReport
+  events_compared : Int32
+  moved : Int32
+  decisions_changed : Int32
+  newly_passed : Int32
+  newly_exceeded : Int32
+  newly_insufficient : Int32
+  max_abs_shift_ms : Double
+  largest_shift : EventChange?
+  changes : Array[EventChange]
+  truncated : Bool
+}
+pub fn ModelDiff::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct ModelSelection {
+  selected_model : String
+  reason : String
+  validation : Verification?
+}
+pub fn ModelSelection::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct NetworkNode {
+  clock : String?
+  time_s : Double?
+  pulse_id : String?
+}
+
+#derive(@json.ToJson)
+pub struct NetworkReport {
+  status : AuditStatus
+  reason : String
+  max_rate_ppm : Double
+  anchor_error_ms : Double
+  clocks : Int32
+  observations : Int32
+  nodes : Array[NetworkNode]
+  delays : Array[DelayBound]
+  conflict_cycle : Array[Int32]
+}
+pub fn NetworkReport::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct PairingSearch {
+  status : String
+  min_shared : Int32
+  max_rate_ppm : Double
+  anchor_error_ms : Double
+  required : Array[PulseAnchor]
+  feasible_count : Int32
+  maximum_pairs : Int32
+  maximum_count : Int32
+  witness : Array[PulseAnchor]?
+  alternative : Array[PulseAnchor]?
+}
+pub fn PairingSearch::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct PhaseAlternative {
+  reference_shift : Int32
+  pairs : Int32
+  first : PulseAnchor
+  last : PulseAnchor
+  max_residual_ms : Double
+}
+pub fn PhaseAlternative::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub(all) struct PulseAnchor {
+  reference_pulse : Int32
+  device_pulse : Int32
+}
+pub fn PulseAnchor::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct PulseError {
+  pulse_id : String
+  device_time_s : Double
+  reference_time_s : Double
+  aligned_time_s : Double
+  signed_error_ms : Double
+}
+pub fn PulseError::to_json(Self) -> @json.Json
+
+pub struct SessionAlignment {
+  report : SessionReport
+  timeline_csv : String?
+}
+
+#derive(@json.ToJson)
+pub struct SessionAudit {
+  sessions : Array[AuditReport]
+  status : AuditStatus
+}
+pub fn SessionAudit::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct SessionCalibration {
+  session_id : String
+  calibration : Calibration
+  audit : AuditReport?
+}
+pub fn SessionCalibration::to_json(Self) -> @json.Json
+
+pub struct SessionLog {
+  // private fields
+}
+pub fn SessionLog::events(Self, String) -> Array[Event] raise ClockError
+pub fn SessionLog::ids(Self) -> Array[String]
+pub fn SessionLog::new(Array[(String, Event)]) -> Self raise ClockError
+
+#derive(@json.ToJson)
+pub struct SessionReport {
+  sessions : Array[SessionCalibration]
+  status : AuditStatus?
+}
+pub fn SessionReport::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct SyncEvidence {
+  report : JointReport
+  lower_path : Array[NetworkNode]
+  upper_path : Array[NetworkNode]
+}
+pub fn SyncEvidence::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
+pub struct SyncPlan {
+  duration_s : Double
+  max_rate_ppm : Double
+  max_error_ms : Double
+  anchor_error_ms : Double
+  model_margin_ms : Double
+  max_consecutive_losses : Int32
+  min_shared : Int32
+  protected_endpoints : Bool
+  max_gap_s : Double?
+  reason : String
+  recommended : MarkerGrid?
+  candidate : MarkerGrid?
+}
+pub fn SyncPlan::to_json(Self) -> @json.Json
+
+pub struct SyncPolicy {
+  reference : String
+  max_rate_ppm : Double
+  max_error_ms : Double
+  anchor_error_ms : Double
+}
+pub fn SyncPolicy::align(Self, ArrayView[ClockMark], ArrayView[ClockEvent]) -> JointReport raise ClockError
+pub fn SyncPolicy::align_chunks(Self, String, () -> String? raise ClockError) -> JointReport raise ClockError
+pub fn SyncPolicy::fit(Self, ArrayView[ClockMark]) -> SyncSnapshot raise ClockError
+pub fn SyncPolicy::fit_csv(Self, String) -> SyncSnapshot raise ClockError
+pub fn SyncPolicy::new(String, max_rate_ppm~ : Double, max_error_ms~ : Double, anchor_error_ms? : Double) -> Self raise ClockError
+
+pub struct SyncSnapshot {
+  // private fields
+}
+pub fn SyncSnapshot::align(Self, ArrayView[ClockEvent]) -> JointReport raise ClockError
+pub fn SyncSnapshot::align_chunks(Self, () -> String? raise ClockError) -> JointReport raise ClockError
+pub fn SyncSnapshot::explain(Self, ClockEvent) -> SyncEvidence raise ClockError
+
+#derive(@json.ToJson)
+pub struct Verification {
+  matched_pulses : Int32
+  reference_only_pulses : Int32
+  device_only_pulses : Int32
+  interleaved : Holdout
+  final_fifth : Holdout
+  middle_fifth : Holdout
+  first_fifth : Holdout
+}
+pub fn Verification::to_json(Self) -> @json.Json
+
+// Type aliases
+
+// Traits

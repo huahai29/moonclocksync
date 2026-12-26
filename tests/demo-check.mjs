@@ -72,14 +72,14 @@ try {
   assert.equal(demo.commands.reproduce,
     run + 'sync PLC examples/sync-demo-fault.csv' + args + ' ' + flags.join(' '));
   assert.equal(demo.commands.export, run + 'sync PLC examples/sync-marks.csv' +
-    args + ' ' + destination + ' ' + flags.join(' ') + ' --receipt > ' + report);
+    args + ' ' + destination + ' ' + flags.join(' ') + ' --receipt --report-out ' + report);
   assert.equal(demo.commands.verify, run + 'verify-receipt ' + report + ' ' + destination);
   const before = [...sync, fixture('demo-fault'), fixture('events'), destination, ...flags, '--receipt'];
   const after = [...sync, fixture('marks'), fixture('events'), destination, ...flags, '--receipt'];
   assert.equal(JSON.parse(cli(before, 4)).receipt, undefined);
   assert.deepEqual(readdirSync(dir), []);
-  const saved = cli(after);
-  writeFileSync(join(dir, report), saved, { flag: 'wx' });
+  assert.equal(cli([...after, '--report-out', report]), '');
+  const saved = readFileSync(join(dir, report), 'utf8');
   const { receipt, generator, ...delivered } = JSON.parse(saved);
   assert.deepEqual(delivered, demo.after);
   assert.deepEqual(generator, demo.generator);
