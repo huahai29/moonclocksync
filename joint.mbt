@@ -98,21 +98,25 @@ priv struct JointFit {
   units : ClockUnits
   rows : Map[String, Array[(Double, Int32)]]
   bands : Array[OffsetBand?]
+  nodes : Array[NetworkNode]
+  lower_next : Array[Int32]
+  upper_prev : Array[Int32]
 }
 
 ///|
 fn SyncPolicy::prepare(
   self : SyncPolicy,
   marks : ArrayView[ClockMark],
-  clocks : Map[String, Bool],
   large~ : Bool,
-) -> (JointReport, JointFit?) raise ClockError {
+) -> SyncSnapshot raise ClockError {
   let { reference, max_rate_ppm, max_error_ms, anchor_error_ms, } = self
   let mark_limit = if large { 2048 } else { 512 }
   let device_limit = if large { 32 } else { 16 }
   guard marks.length() > 0 && marks.length() <= mark_limit else {
     raise InvalidInput("sync", "Expected 1..\{mark_limit} marks")
   }
+  // Share the validated device names with the CSV decoder.
+  let clocks : Map[String, String] = Map([])
   let seen : Map[(String, String), Bool] = Map([])
   let mut bits = 0
   for m in marks {
@@ -123,7 +127,7 @@ fn SyncPolicy::prepare(
       !seen.contains(key) else {
       raise InvalidInput("sync", "Invalid mark or duplicate clock/pulse pair")
     }
-    clocks.set(m.clock, true)
+    clocks.set(m.clock, m.clock)
     seen.set(key, true)
     bits = bits.max(clock_precision(m.time_s))
   }
@@ -151,7 +155,7 @@ fn SyncPolicy::prepare(
   let graph = reference_graph(marks, reference, u)
   if broken {
     graph.mark_isolated(reference, devices)
-    return (result, None)
+    return { clocks, header: result, fit: None, }
   }
   let h = match graph.potentials() {
     Feasible(h) => h
@@ -159,19 +163,20 @@ fn SyncPolicy::prepare(
       graph.mark_isolated(reference, devices)
       let conflict = cycle.map(i => graph.nodes[i])
       let candidates = graph.removable_clocks(reference, cycle)
-      return (
-        {
+      return {
+        clocks,
+        header: {
           ..result,
           reason: "inconsistent_clocks",
           conflict,
           repair_candidates: candidates,
         },
-        None,
-      )
+        fit: None,
+      }
     }
   }
   let origin = graph.times[reference][0]
-  let bands = graph.joint_bands(origin, h, u)
+  let (bands, lower_next, upper_prev) = graph.joint_bands(origin, h, u)
   let mut disconnected = false
   for i, d in devices.iter2() {
     if bands[graph.times[d.clock][0].1] is None {
@@ -180,7 +185,18 @@ fn SyncPolicy::prepare(
     }
   }
   if disconnected {
-    return ({ ..result, reason: "disconnected", }, None)
+    return { clocks, header: { ..result, reason: "disconnected", }, fit: None, }
   }
-  (result, Some({ units: u, rows: graph.times, bands, }))
+  {
+    clocks,
+    header: result,
+    fit: Some({
+      units: u,
+      rows: graph.times,
+      bands,
+      nodes: graph.nodes,
+      lower_next,
+      upper_prev,
+    }),
+  }
 }

@@ -1,0 +1,5 @@
+import {
+  "huahai29/moonclocksync" @clock,
+}
+
+pkgtype(kind: "executable")

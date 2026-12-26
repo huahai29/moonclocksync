@@ -15,8 +15,16 @@ fn SyncPolicy::align_batch(
   events : ArrayView[ClockEvent],
   large~ : Bool,
 ) -> JointReport raise ClockError {
+  self.prepare(marks, large~).collect_array(events, large~)
+}
+
+///|
+fn SyncSnapshot::collect_array(
+  self : SyncSnapshot,
+  events : ArrayView[ClockEvent],
+  large~ : Bool,
+) -> JointReport raise ClockError {
   self.collect(
-    marks,
     emit => {
       for e in events {
         emit(e)
@@ -34,6 +42,7 @@ fn JointFit::project(
   self : JointFit,
   e : ClockEvent,
   reference : String,
+  support : Array[Int32]?,
 ) -> JointEvent raise ClockError {
   if e.clock == reference {
     return {
@@ -66,6 +75,7 @@ fn JointFit::project(
     e.time_s,
     u,
     shift,
+    support,
   )
   joint_event(e, u, band)
 }
@@ -83,14 +93,13 @@ fn compare_events(a : JointEvent, b : JointEvent) -> Int32 {
 ///|
 // Share the graph, uniqueness check and all-or-nothing gate between
 // array and CSV callers. Keep just one event representation after parsing.
-fn SyncPolicy::collect(
-  self : SyncPolicy,
-  marks : ArrayView[ClockMark],
+fn SyncSnapshot::collect(
+  self : SyncSnapshot,
   read : ((ClockEvent) -> Unit raise ClockError) -> Unit raise ClockError,
   large~ : Bool,
+  support? : Array[Int32],
 ) -> JointReport raise ClockError {
-  let clocks : Map[String, Bool] = Map([])
-  let (result, fit) = self.prepare(marks, clocks, large~)
+  let { clocks, header: result, fit, } = self
   let timeline : Array[JointEvent] = []
   let ids : @hashset.HashSet[String] = @hashset.from_array([])
   let count_limit = if large { 1_000_000 } else { 100_000 }
@@ -110,7 +119,7 @@ fn SyncPolicy::collect(
     }
     // A disconnected graph still requires a syntactically valid input.
     if fit is Some(model) {
-      let row = model.project(e, self.reference)
+      let row = model.project(e, result.reference, support)
       if row.status != Passed {
         passed = false
       }

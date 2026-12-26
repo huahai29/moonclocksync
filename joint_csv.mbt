@@ -35,14 +35,27 @@ fn SyncPolicy::read_events(
   next : () -> String? raise ClockError,
   large~ : Bool,
 ) -> JointReport raise ClockError {
+  self.prepare_csv(marks_csv, large~).collect_csv(next, large~)
+}
+
+///|
+fn SyncPolicy::prepare_csv(
+  self : SyncPolicy,
+  marks_csv : String,
+  large~ : Bool,
+) -> SyncSnapshot raise ClockError {
   let marks = read_clock_marks(marks_csv, limit=if large { 2048 } else { 512 })
-  let names : Map[String, String] = Map([])
-  for mark in marks {
-    names.set(mark.clock, mark.clock)
-  }
+  self.prepare(marks, large~)
+}
+
+///|
+fn SyncSnapshot::collect_csv(
+  self : SyncSnapshot,
+  next : () -> String? raise ClockError,
+  large~ : Bool,
+) -> JointReport raise ClockError {
   let keys = ["id", "clock", "device_time_s"]
   self.collect(
-    marks,
     emit => {
       read_csv_rows(
         next,
@@ -53,7 +66,7 @@ fn SyncPolicy::read_events(
           let clock = cells[idx[1]].trim().to_owned()
           emit({
             id: cells[idx[0]].trim().to_owned(),
-            clock: names.get(clock).unwrap_or(clock),
+            clock: self.clocks.get(clock).unwrap_or(clock),
             time_s: read_timestamp(cells[idx[2]], here),
           })
         },

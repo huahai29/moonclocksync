@@ -20,6 +20,7 @@ fn network_columns(
 fn read_clock_marks(
   marks_csv : String,
   limit~ : Int32 = 512,
+  record_lines? : Array[Int32],
 ) -> Array[ClockMark] raise ClockError {
   let marks : Array[ClockMark] = []
   let keys = ["clock", "pulse_id", "device_time_s"]
@@ -38,8 +39,21 @@ fn read_clock_marks(
         time_s: read_timestamp(cells[idx[2]], here),
       })
     },
+    record_lines?,
   )
   marks
+}
+
+///|
+/// Parse a mark table and its one-based physical start lines. Blank rows and
+/// newlines inside quoted fields count, CRLF counts once. At most 2,048
+/// observations. Pair uniqueness and clock constraints are checked by sync.
+pub fn read_clock_marks_with_lines(
+  marks_csv : String,
+) -> Array[(ClockMark, Int32)] raise ClockError {
+  let lines : Array[Int32] = []
+  let marks = read_clock_marks(marks_csv, limit=2048, record_lines=lines)
+  Array::makei(marks.length(), i => (marks[i], lines[i]))
 }
 
 ///|

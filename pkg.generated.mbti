@@ -47,6 +47,8 @@ pub fn read_audit_source(@json.Json) -> AuditSource raise ClockError
 
 pub fn read_calibration_options(@json.Json) -> CalibrationOptions raise ClockError
 
+pub fn read_clock_marks_with_lines(String) -> Array[(ClockMark, Int32)] raise ClockError
+
 pub fn read_clock_model(@json.Json) -> ClockModel raise ClockError
 
 pub fn read_device_log(String, source? : String) -> Array[Event] raise ClockError
@@ -657,6 +659,14 @@ pub struct SessionReport {
 pub fn SessionReport::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
+pub struct SyncEvidence {
+  report : JointReport
+  lower_path : Array[NetworkNode]
+  upper_path : Array[NetworkNode]
+}
+pub fn SyncEvidence::to_json(Self) -> @json.Json
+
+#derive(@json.ToJson)
 pub struct SyncPlan {
   duration_s : Double
   max_rate_ppm : Double
@@ -681,7 +691,16 @@ pub struct SyncPolicy {
 }
 pub fn SyncPolicy::align(Self, ArrayView[ClockMark], ArrayView[ClockEvent]) -> JointReport raise ClockError
 pub fn SyncPolicy::align_chunks(Self, String, () -> String? raise ClockError) -> JointReport raise ClockError
+pub fn SyncPolicy::fit(Self, ArrayView[ClockMark]) -> SyncSnapshot raise ClockError
+pub fn SyncPolicy::fit_csv(Self, String) -> SyncSnapshot raise ClockError
 pub fn SyncPolicy::new(String, max_rate_ppm~ : Double, max_error_ms~ : Double, anchor_error_ms? : Double) -> Self raise ClockError
+
+pub struct SyncSnapshot {
+  // private fields
+}
+pub fn SyncSnapshot::align(Self, ArrayView[ClockEvent]) -> JointReport raise ClockError
+pub fn SyncSnapshot::align_chunks(Self, () -> String? raise ClockError) -> JointReport raise ClockError
+pub fn SyncSnapshot::explain(Self, ClockEvent) -> SyncEvidence raise ClockError
 
 #derive(@json.ToJson)
 pub struct Verification {

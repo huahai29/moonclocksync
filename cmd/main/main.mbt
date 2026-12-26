@@ -91,6 +91,21 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
     _ => ()
   }
   let command = args[0]
+  if command == "demo" {
+    guard args is (["demo"] | ["demo", "--html"]) else {
+      raise @clock.InvalidInput("demo", "Expected demo [--html]")
+    }
+    let example = demo_result()
+    print_report(
+      if args.length() == 2 {
+        demo_html(example)
+      } else {
+        with_generator(demo_json(example)).stringify(indent=2)
+      },
+      false,
+    )
+    return
+  }
   if command == "plan" {
     let plan = parse_plan(args[1:])
     if plan.recommended is None ||
@@ -104,6 +119,10 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
     return
   }
   let options = parse_options(command, args[1:])
+  if command == "trace-sync" {
+    trace_sync(options)
+    return
+  }
   if command == "sync" {
     run_sync(options)
     return

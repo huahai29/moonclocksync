@@ -1,0 +1,13 @@
+clock,pulse_id,device_time_s
+PLC,p1,100
+PLC,p2,110
+PLC,p3,120
+DAQ,p1,0
+DAQ,q1,2
+DAQ,p2,10
+DAQ,q2,12
+DAQ,p3,20.02
+DAQ,q3,22
+Camera,q1,50
+Camera,q2,60
+Camera,q3,70

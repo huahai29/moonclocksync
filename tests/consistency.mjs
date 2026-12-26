@@ -313,6 +313,11 @@ function collect() {
     record('examples-sync-summary', runCli('sync', 'PLC', 'examples/sync-marks.csv',
       'examples/sync-events.csv', '--summary', '--max-rate-ppm', '50', '--anchor-error-ms', '0.05',
       '--max-error-ms', '1'), v => ({ events: v.aligned_count, worst: v.worst_event.worst_error_ms }));
+    record('examples-trace-sync', runCli('trace-sync', 'PLC', 'examples/sync-marks.csv',
+      'Camera', '55', '--max-rate-ppm', '50', '--anchor-error-ms', '0.05', '--max-error-ms', '1'),
+    v => ({ lower: v.lower_path.length, upper: v.upper_path.length }));
+    record('examples-demo', runCli('demo'),
+      v => ({ line: v.change.line, before: v.before.reason, after: v.after.status }));
     const sessionOut = join(work, 'session-timeline.csv');
     record('examples-sessions', runCli('align-sessions', 'examples/session-reference.csv',
       'examples/session-device.csv', sessionOut), v => ({ sessions: v.sessions.length }), sessionOut);

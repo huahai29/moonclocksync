@@ -119,8 +119,13 @@ fn restore_gap_pair(
 ) -> Unit {
   guard pairs.length() >= 7 else { return }
   let i = if leading { 0 } else { pairs.length() - 2 }
-  guard (deviations[i] - center).abs() > limit &&
-    (deviations[i + 1] - center).abs() > limit else {
+  // A smooth rate change can push just one endpoint over the cutoff.
+  // Never use this fallback to rehabilitate non-finite local residuals.
+  let first = (deviations[i] - center).abs()
+  let second = (deviations[i + 1] - center).abs()
+  guard first.is_finite() &&
+    second.is_finite() &&
+    (first > limit || second > limit) else {
     return
   }
   let j = if leading { 0 } else { i - 2 }
@@ -141,7 +146,8 @@ fn restore_gap_pair(
   }
   let before = (b.reference_s - a.reference_s) / left
   let after = (d.reference_s - c.reference_s) / right
-  let weight = (gap + left) / (2.0 * gap + left + right)
+  // Scale by the largest interval before adding the three durations.
+  let weight = (1.0 + left / gap) / (2.0 + left / gap + right / gap)
   let rate = before + weight * (after - before)
   let error = (c.reference_s - b.reference_s - rate * gap).abs()
   if before > 0.0 &&

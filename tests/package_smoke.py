@@ -38,13 +38,16 @@ def main():
             assert {"joint.mbt", "joint_batch.mbt", "cmd/main/sync_summary.mbt", "joint_bounds.mbt", "joint_csv.mbt", "joint_diagnostics.mbt",
                     "examples/sync/main.mbt", "examples/sync-marks.csv", "examples/sync-events.csv",
                     "examples/sync-faults.csv", "cmd/main/joint_report.mbt"} <= set(names)
+            assert {"joint_snapshot.mbt", "joint_evidence.mbt", "cmd/main/trace_sync.mbt",
+                    "examples/snapshot/main.mbt", "examples/snapshot/moon.pkg",
+                    "cmd/main/demo.mbt", "examples/sync-demo-fault.csv"} <= set(names)
             package.extractall(library)
         consumer.mkdir()
         (workspace / "moon.work").write_text('members = ["library", "consumer"]\n', encoding="utf8")
         (consumer / "moon.mod").write_text(
             'name = "example/consumer"\nversion = "0.1.0"\n'
             f'import {{ "huahai29/moonclocksync@{version}" }}\n', encoding="utf8")
-        for example in ("audit", "stream", "network", "sync"):
+        for example in ("audit", "stream", "network", "sync", "snapshot"):
             for filename in ("main.mbt", "moon.pkg"):
                 shutil.copyfile(library / "examples" / example / filename, consumer / filename)
             targets = ("wasm-gc", "js") if example == "audit" else ("wasm-gc", "js", "wasm", "native")
@@ -60,6 +63,14 @@ def main():
                     assert data["markers"] == 191 and data["guidance"]["max_distance_s"] == 20
                     assert data["gap"] == data["overall"] == "insufficient"
                     assert abs(data["worst_ms"] - 2.45) < 1e-12, data
+                elif example == "snapshot":
+                    assert data["near"]["status"] == "passed"
+                    assert data["near"]["aligned_time_s"] == 107
+                    assert data["near"]["worst_error_ms"] == 0.55
+                    assert data["far"]["status"] == "insufficient"
+                    assert data["far"]["worst_error_ms"] == 1.55
+                    assert data["lower_path"][0]["clock"] == data["upper_path"][-1]["clock"] == "Camera"
+                    assert data["lower_path"][-1]["clock"] == data["upper_path"][0]["clock"] == "PLC"
                 elif example == "sync":
                     assert data["sync"]["status"] == "passed"
                     assert data["sync"]["events"][1]["aligned_time_s"] == 107

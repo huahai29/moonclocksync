@@ -8,6 +8,24 @@ MoonClockSync 用同步脉冲对齐设备日志，逐条判断事件的时间精
 
 [API 指南](docs/API指南.md) · [接口契约与阈值](docs/接口契约.md) · [CLI 安全交付](docs/CLI安全交付.md) · [性能基准](docs/性能基准.md) · [0.12.0 验收](docs/0.12.0验收.md) · [验证记录](docs/验证记录.md) · [更新记录](CHANGELOG.md) · [路线图](ROADMAP.md) · [贡献指南](CONTRIBUTING.md)
 
+## 先看一次故障复验
+
+在 0.15.0 源码根目录用 MoonBit SDK 和 Node.js 22.3+ 运行。请使用新的文件名，Shell 重定向会覆盖同名文件。
+
+```sh
+moon run --target js cmd/main -- demo --html > demo.html
+```
+
+打开 `demo.html`，切换「故障记录」和「对照复验」。合成样例中，标记表第 9 行错了 20 ms，整批导出被阻止。用已知正确的读数复验后，4 条事件都通过。真实记录必须另找独立证据核实读数。[如何复现并核对交付回执](docs/故障复验.md)
+
+| 想解决的问题 | 从这里开始 |
+| --- | --- |
+| 两份日志如何对齐 | [快速开始](#快速开始) |
+| 同一录制有多批事件 | [只拟合一次，逐批验收](docs/校准快照.md) |
+| 误差上界由哪些读数决定 | [追溯单个事件](docs/联合校准.md#追溯单个事件) |
+| 真实观测落在区间内，为什么仍不能交付 | [四探头授时回放](docs/网络授时回放.md) |
+| 复用能节省多少时间 | [快照基准](docs/快照基准.md) · [0.15.0 验收](docs/0.15.0验收.md) |
+
 ## 让三台设备使用同一时间轴
 
 从 0.13.0 起，`sync` 允许相机通过采集器间接连接控制器。以下命令需要包含此版本的源码，在项目根目录运行。请使用新的输出文件名。
@@ -17,6 +35,14 @@ moon run --target js cmd/main -- sync PLC examples/sync-marks.csv examples/sync-
 ```
 
 打开 `sync.html`，相机第 55 秒的曝光映射到控制器第 107 秒，最坏误差为 **0.55 ms**。将标记表换成 `examples/sync-faults.csv`，可查看异常区间和冲突回路。若要导出 CSV，请用 `timeline.csv --receipt` 替换 `--html > sync.html`。时钟回退、约束矛盾、未连通或精度不足时会阻止导出。详见[联合校准](docs/联合校准.md)与[0.13.0 验收](docs/0.13.0验收.md)。
+
+若只想查清 0.55 ms 的来源，用同一组标记直接查询单个事件。
+
+```sh
+moon run --target js cmd/main -- trace-sync PLC examples/sync-marks.csv Camera 55 --max-rate-ppm 50 --anchor-error-ms 0.05 --max-error-ms 1
+```
+
+沿 `lower_path` 从相机查到 PLC，标记表中依次经过第 11、6、5、2 行。四次读数合计贡献 0.20 ms，两个设备合计跨越 7 秒，速率误差再贡献 0.35 ms。
 
 ### 一次导出百万条事件
 
@@ -311,14 +337,22 @@ moon run examples/library --target wasm-gc
 moon run examples/audit --target wasm-gc
 moon run examples/stream --target native
 moon run examples/network --target native
+moon run examples/sync --target native
+moon run examples/snapshot --target native
+moon run --target wasm-gc tests/joint_reference
 moon run --target wasm-gc tests/network_reference
 moon run --target wasm-gc tests/acceptance
 moon run --target wasm-gc tests/reference
 python tests/package_smoke.py
-node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs tests/benchmark-check.test.mjs
+node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs tests/benchmark-check.test.mjs tests/version-check.test.mjs tests/snapshot-benchmark.test.mjs
+python tests/test_install_ci_toolchain.py
+python tests/test_fetch_ibl.py
+python tests/test_fetch_atlas.py
 node scripts/benchmark.mjs --quick
+node scripts/benchmark-snapshot.mjs --quick
 node scripts/coverage.mjs
 node tests/readme-check.mjs
+node tests/demo-check.mjs
 python tests/oracle.py
 python scripts/test_cli.py
 node tests/consistency.mjs

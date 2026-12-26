@@ -6,7 +6,7 @@
 
 - MoonBit SDK（`moonc >= 0.10.16`，CI 固定版本见 `.moonbit-version`）
 - Node.js 22.3+
-- Python 3.10+（仅用于 CI 工具链安装、CLI 测试、发布包验证、独立数值对照和可选 IBL 数据下载，无第三方依赖）
+- Python 3.10+（仅用于 CI 工具链安装、CLI 测试、发布包验证、独立数值对照和可选 IBL、RIPE Atlas 数据下载，无第三方依赖）
 
 ## 提交前检查
 
@@ -27,17 +27,21 @@ moon run examples/audit --target wasm-gc
 moon run examples/stream --target native
 moon run examples/network --target native
 moon run examples/sync --target native
+moon run examples/snapshot --target native
 moon run --target wasm-gc tests/joint_reference
 moon run --target wasm-gc tests/network_reference
 moon run --target wasm-gc tests/acceptance
 moon run --target wasm-gc tests/reference
 python tests/package_smoke.py
-node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs tests/benchmark-check.test.mjs tests/version-check.test.mjs
+node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs tests/benchmark-check.test.mjs tests/version-check.test.mjs tests/snapshot-benchmark.test.mjs
 python tests/test_install_ci_toolchain.py
 python tests/test_fetch_ibl.py
+python tests/test_fetch_atlas.py
 node scripts/benchmark.mjs --quick
+node scripts/benchmark-snapshot.mjs --quick
 node scripts/coverage.mjs
 node tests/readme-check.mjs
+node tests/demo-check.mjs
 python tests/oracle.py
 python scripts/test_cli.py
 node tests/consistency.mjs
@@ -54,4 +58,4 @@ node tests/consistency.check.mjs artifacts/consistency
 - 涉及算法行为、边界阈值或 JSON 字段变更时，请同步更新 `docs/接口契约.md`、`tests/oracle.py` 和对应单元测试。
 - 核心库代码不得引入平台相关或第三方运行时依赖，确保在 `js`、`wasm-gc`、`wasm`、`native` 四个后端均可独立测试。
 
-完整规模与跨版本性能对照见[0.14.0 验收](docs/0.14.0验收.md)。[三设备回放](docs/三设备回放.md)需要额外下载原始读数，常规离线测试不访问网络。
+完整规模与跨版本性能对照见[0.15.0 验收](docs/0.15.0验收.md)。[网络授时回放](docs/网络授时回放.md)使用固定摘要的公开历史数据。[三设备回放](docs/三设备回放.md)需要额外下载原始读数，常规离线测试不访问网络。

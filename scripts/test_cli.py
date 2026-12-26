@@ -383,6 +383,31 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.json_cli(*apply, status=4)["applied_rows"], 0)
         self.assertFalse(out.exists())
 
+    def test_trace_sync(self):
+        marks = self.emit("trace.csv", ["clock", "pulse_id", "device_time_s", "note"],
+                          [("R", "p", 10, "first\nsecond"), (), ("D", "p", "-0", "")])
+        args = ["trace-sync", "R", marks]
+        limits = ["--max-rate-ppm", "50", "--max-error-ms", "0"]
+        trace = self.json_cli(*args, "D", "0", *limits)
+        self.assertEqual(trace["lower_path"], list(reversed(trace["upper_path"])))
+        self.assertEqual([s.get("mark_line") for s in trace["lower_path"]], [5, None, 2])
+        self.assertEqual(trace["report"]["events"][0]["aligned_time_s"], 10)
+        far = self.json_cli(*args, "D", "-1", *limits, status=4)
+        self.assertEqual(far["report"]["status"], "insufficient")
+        self.assertEqual(far["lower_path"][0], {"clock": "D", "time_s": -1})
+        blocked = self.json_cli("trace-sync", "PLC", ROOT / "examples/sync-demo-fault.csv",
+                                "Camera", 55, *limits, status=4)
+        self.assertEqual(blocked["report"]["reason"], "inconsistent_clocks")
+        self.assertEqual(blocked["lower_path"], [])
+        self.assertEqual(blocked["upper_path"], [])
+        for bad in (["--receipt"], ["--summary"], ["--html"], ["--min-shared", "1"],
+                    ["--max-rate-ppm", "10"], ["--portable-output"], ["out.csv"]):
+            self.assertEqual(self.run_cli(*args, "D", 0, *limits, *bad, status=2).stdout, "")
+        for bad in (["D", "NaN"], ["D", "1e-999"], ["D"], ["unknown", "1"]):
+            self.run_cli(*args, *bad, *limits, status=2)
+        self.run_cli(*args, "D", 0, "--max-rate-ppm", "10", status=2)
+        self.run_cli(*args, "D", 0, "--max-error-ms", "1", status=2)
+
     def test_sync_diagnoses_only_supported_faults(self):
         events = self.emit("events.csv", ["id", "clock", "device_time_s"], [("a", "D", 1)])
         for marks, reason in [

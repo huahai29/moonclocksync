@@ -43,7 +43,7 @@ fn run_sync(options : CommandOptions) -> Unit raise @clock.ClockError {
   }
   let ok = gate_passed(result.status)
   if options.html {
-    print_report(joint_html(result), false)
+    print_report(joint_html(result, marks), false)
     return
   }
   let data = if options.summary { sync_summary(result) } else { Json(result) }
@@ -76,36 +76,79 @@ fn diagnosis_text(code : String) -> String {
 }
 
 ///|
-fn joint_html(r : @clock.JointReport) -> String {
+fn joint_header(
+  heading : String,
+  status : String,
+  note : String,
+  extra_css~ : String = "",
+) -> String {
+  (
+    $|<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    $|<meta http-equiv="Content-Security-Policy" content="\{report_csp}">
+    $|<title>\{heading} · MoonClockSync</title><style>\{report_css}\{joint_css}\{extra_css}</style></head><body><main>
+    $|<header><svg aria-hidden="true" width="34" height="26" viewBox="0 0 34 26" fill="none" stroke="#087965" stroke-width="3" stroke-linejoin="round"><path d="M1 14H8L12 3L19 23L24 10L27 14H33"/></svg>
+    $|MoonClockSync<span>v\{@clock.version()}</span></header>
+    $|<div class="title"><h1>\{heading}</h1>\{status}</div><p class="lead">\{note}</p>
+  )
+}
+
+///|
+fn joint_limits(r : @clock.JointReport) -> String {
+  (
+    $|<div class="stats"><div>参考时钟<b>\{html_text(r.reference)}</b></div><div>单读数误差<b>±\{r.anchor_error_ms} ms</b></div>
+    $|<div>速率上限<b>\{r.max_rate_ppm} ppm</b></div><div>误差预算<b>\{r.max_error_ms} ms</b></div></div>
+  )
+}
+
+///|
+let joint_footer : String = "<footer>结论仅在脉冲编号正确、时钟连续、速率与读数误差假设成立时有效。</footer></main></body></html>"
+
+///|
+fn joint_html(
+  r : @clock.JointReport,
+  marks : String,
+) -> String raise @clock.ClockError {
   let (style, label) = report_status(r.status)
-  let advice = match r.reason {
+  let (advice, step) = match r.reason {
     "within_budget" =>
-      "所有事件均在误差预算内。区间重叠时，估计顺序不能证明真实先后。"
+      (
+        "所有事件均在误差预算内。区间重叠时，估计顺序不能证明真实先后。",
+        "保留相同参数，去掉 --html 并指定新的 CSV 路径和 --receipt。把 JSON 保存为回执，再用 verify-receipt 校验。",
+      )
     "disconnected" =>
-      "有时钟未连接到参考端。请补充相同编号的共同脉冲，再导出时间轴。"
+      (
+        "有时钟未连接到参考端，已阻止整批导出。", "找出标为未连通的设备，在它与参考端或已连通设备之间补充实际共同脉冲。",
+      )
     "clock_discontinuity" =>
-      "请先核对采集顺序和分辨率。重启前后应分段处理，避免跨重置校准。"
+      (
+        "同一时钟的后续读数没有递增，已阻止整批导出。", "先对照标记表行号检查采集顺序和时间分辨率。重启前后应分段处理，避免跨重置校准。",
+      )
     "inconsistent_clocks" =>
-      "记录与给定约束矛盾。请沿冲突回路复核标记、速率与读数误差，未自动删除任何设备。"
+      (
+        "标记与给定约束矛盾，已阻止整批导出。", "沿冲突回路对照原始采集记录，复核标记、速率与读数误差。仅在证据充分时更正数据，保留同一预算复验。",
+      )
     _ =>
-      "部分事件无法保证精度。请在这些事件附近补采同步脉冲，再导出时间轴。"
+      (
+        "部分事件无法保证精度，已阻止整批导出。", "在未通过事件附近补采共同脉冲，再用相同的预算复验。",
+      )
   }
   let out = StringBuilder()
   out.write_string(
-    (
-      $|<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-      $|<meta http-equiv="Content-Security-Policy" content="\{report_csp}">
-      $|<title>联合校准 · MoonClockSync</title><style>\{report_css}
-      $|article{margin-top:20px}section{padding:18px 22px}section+section{border-top:1px solid #e4ecef}
-      $|.line{display:grid;grid-template-columns:1fr 1.25fr 1.6fr 1.35fr;gap:16px;align-items:center}
-      $|.line small{margin:0 0 2px}.line span{min-width:0}.line .pill{display:inline-block}
-      $|@media(max-width:720px){.line{grid-template-columns:1fr 1fr;gap:10px}section{padding:14px}}
-      $|</style><main><header>MoonClockSync<span>v\{@clock.version()}</span></header>
-      $|<div class="title"><h1>多设备联合校准</h1><span class="pill \{style}">\{label}</span></div><p class="lead">\{advice}</p>
-      $|<div class="stats"><div>参考时钟<b>\{html_text(r.reference)}</b></div><div>设备数<b>\{r.devices.length()}</b></div>
-      $|<div>速率上限<b>\{r.max_rate_ppm} ppm</b></div><div>误差预算<b>\{r.max_error_ms} ms</b></div></div>
-      $|<article><section><h2>设备诊断</h2><small>单读数误差 ±\{r.anchor_error_ms} ms · 首尾修正率仅用于排查</small></section>
+    joint_header(
+      "多设备联合校准",
+      "<span class=\"pill \{style}\">\{label}</span>",
+      advice,
     ),
+  )
+  out.write_string(joint_limits(r))
+  if !r.faults.is_empty() || !r.conflict.is_empty() {
+    // Reuse the already-read text, never reopen a path to locate a row.
+    out.write_string(
+      joint_evidence(r, @clock.read_clock_marks_with_lines(marks)),
+    )
+  }
+  out.write_string(
+    "<article><section><h2>设备诊断 · \{r.devices.length()} 台</h2><small>首尾修正率仅用于排查</small></section>",
   )
   for d in r.devices {
     let rate = match d.correction_ppm {
@@ -114,72 +157,16 @@ fn joint_html(r : @clock.JointReport) -> String {
     }
     out.write_string(
       (
-        $|<section class="line"><strong>\{html_text(d.clock)}</strong><span><small>共同 / 全部脉冲</small>\{d.shared_with_reference} / \{d.marks}</span>
-        $|<span><small>与参考端的关系</small>\{diagnosis_text(d.diagnosis)}</span><span><small>首尾修正率</small>\{rate}</span></section>
+        $|<section class="line"><strong>\{html_text(d.clock)}</strong><div><small>共同 / 全部脉冲</small>\{d.shared_with_reference} / \{d.marks}</div>
+        $|<div><small>与参考端的关系</small>\{diagnosis_text(d.diagnosis)}</div><div><small>首尾修正率</small>\{rate}</div></section>
       ),
     )
   }
   out.write_string("</article>")
-  if !r.faults.is_empty() || !r.conflict.is_empty() {
-    out.write_string("<article><section><h2>异常证据</h2>")
-    for f in r.faults {
-      let excess = match f.excess_ms {
-        Some(x) => " · 至少超出 \{x} ms"
-        None => ""
-      }
-      out.write_string(
-        (
-          $|<p><b>\{html_text(f.clock)}</b> · \{html_text(f.from_pulse)} (\{f.from_s} s) → \{html_text(f.to_pulse)} (\{f.to_s} s) · \{diagnosis_text(f.reason)}\{excess}</p>
-        ),
-      )
-    }
-    if !r.conflict.is_empty() {
-      let path = Array::makei(r.conflict.length(), i => i)
-      out.write_string(
-        "<p>冲突回路<br>\{evidence_path(r.conflict,path)}</p>",
-      )
-    }
-    for clock in r.repair_candidates {
-      out.write_string(
-        "<p>移除 \{html_text(clock)} 后约束可行，仍需核对连通性和真实故障来源。</p>",
-      )
-    }
-    out.write_string("</section></article>")
-  }
-  if !r.events.is_empty() {
-    let mut failed = 0
-    for e in r.events {
-      if e.status != Passed {
-        failed += 1
-      }
-    }
-    out.write_string(
-      "<article><section><h2>事件时间轴</h2><small>共 \{r.events.length()} 条，\{failed} 条无法保证精度。优先展示未通过事件，最多 100 条，完整数据见 JSON。</small></section>",
-    )
-    let mut shown = 0
-    for passed in [false, true] {
-      for e in r.events {
-        if shown >= 100 {
-          break
-        }
-        if (e.status == Passed) != passed {
-          continue
-        }
-        let (css, status) = report_status(e.status)
-        out.write_string(
-          (
-            $|<section class="line"><span><small>\{html_text(e.clock)}</small><strong>\{html_text(e.id)}</strong></span>
-            $|<span><small>校准时间 (s)</small>\{e.aligned_time_s}</span><span><small>可行区间 (s)</small>[\{e.earliest_s}, \{e.latest_s}]</span>
-            $|<span><small>最坏误差 (ms)</small>\{e.worst_error_ms} <b class="pill \{css}">\{status}</b></span></section>
-          ),
-        )
-        shown += 1
-      }
-    }
-    out.write_string("</article>")
-  }
+  out.write_string(joint_timeline(r))
   out.write_string(
-    "<footer>结论仅在脉冲编号正确、时钟连续、速率与读数误差假设成立时有效。</footer></main></html>",
+    "<article><section><h2>下一步</h2><p>\{step}</p></section></article>",
   )
+  out.write_string(joint_footer)
   out.to_string()
 }

@@ -64,6 +64,11 @@ function checkQuickStartCommands() {
   // the actual directory path, keeping its output-path checks enabled.
   const work = mkdtempSync(join(realpathSync.native(tmpdir()), 'moonclocksync-readme-'));
   try {
+    assert.match(runCli('demo', '--html'), /三设备故障复验/);
+    const traced = JSON.parse(runCli('trace-sync', 'PLC', 'examples/sync-marks.csv', 'Camera', '55',
+      '--max-rate-ppm', '50', '--anchor-error-ms', '0.05', '--max-error-ms', '1'));
+    assert.equal(traced.report.events[0].worst_error_ms, 0.55);
+    assert.deepEqual(traced.lower_path.filter(n => n.mark_line).map(n => n.mark_line), [11, 6, 5, 2]);
     const design = ['plan', '7200', '--max-rate-ppm', '50', '--max-error-ms', '1', '--anchor-error-ms', '0.05'];
     const plan = JSON.parse(runCli(...design));
     assert.equal(plan.recommended.markers, 191);
@@ -188,4 +193,4 @@ for (const file of markdownFiles) {
 }
 const optionCount = checkOptionsDocumented();
 checkQuickStartCommands();
-console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 25 CLI flows.`);
+console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 27 CLI flows.`);

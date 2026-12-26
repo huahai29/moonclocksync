@@ -72,6 +72,12 @@ fn check_case(
       break
     }
   }
+  let snapshot = @clock.SyncPolicy::new(
+    "A",
+    max_rate_ppm=if drift { 500000.0 } else { 0.0 },
+    max_error_ms=5000,
+    anchor_error_ms=jitter.to_double() * 125,
+  ).fit(marks)
   let result = @clock.sync_clocks(
     marks,
     events,
@@ -84,7 +90,11 @@ fn check_case(
     5000,
     anchor_error_ms=jitter.to_double() * 125,
   )
+  assert_eq(Json(snapshot.align(events)), Json(result))
   if conflict || d[0][1] == inf || d[0][2] == inf {
+    let refused = snapshot.explain(events[0])
+    assert_eq(refused.report.reason, result.reason)
+    assert_true(refused.lower_path.is_empty() && refused.upper_path.is_empty())
     assert_eq(
       result.reason,
       if conflict {
@@ -106,6 +116,49 @@ fn check_case(
     let e = by_id[i.to_string()]
     let lo = -d[i][0].to_double() / 8
     let hi = d[0][i].to_double() / 8
+    let query = events[i - marks.length()]
+    let proof = snapshot.explain(query)
+    assert_eq(Json(proof.report.events[0]), Json(e))
+    // Each displayed path independently reconstructs the dense optimum.
+    // A mark-to-pulse edge costs one jitter allowance on that device.
+    for (path, upper) in [(proof.lower_path, false), (proof.upper_path, true)] {
+      let start = path[0]
+      let end = path[path.length() - 1]
+      let (event, reference) = if upper { (end, start) } else { (start, end) }
+      assert_eq(event.clock, Some(query.clock))
+      assert_eq(event.time_s, Some(query.time_s))
+      assert_eq(reference.clock, Some("A"))
+      let mut weight = 0
+      for j in 1..<path.length() {
+        let a = path[j - 1]
+        let b = path[j]
+        if a.time_s is Some(x) && b.time_s is Some(y) {
+          assert_eq(a.clock, b.clock)
+          let diff = ((y - x) * 8).to_int()
+          weight += diff +
+            (if drift && a.clock != Some("A") { diff.abs() / 2 } else { 0 })
+        } else {
+          let (pulse, mark) = if a.pulse_id is Some(_) {
+            (a, b)
+          } else {
+            (b, a)
+          }
+          assert_true(
+            marks
+            .iter()
+            .any(m => {
+              Some(m.clock) == mark.clock &&
+              Some(m.time_s) == mark.time_s &&
+              Some(m.pulse_id) == pulse.pulse_id
+            }),
+          )
+          weight += jitter
+        }
+      }
+      let bound = reference.time_s.unwrap() +
+        (if upper { weight } else { -weight }).to_double() / 8
+      assert_eq(bound, if upper { hi } else { lo })
+    }
     assert_eq(e.earliest_s, lo)
     assert_eq(e.latest_s, hi)
     assert_eq(e.aligned_time_s, (lo + hi) / 2)

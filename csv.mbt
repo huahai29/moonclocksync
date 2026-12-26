@@ -168,6 +168,7 @@ fn[Schema] read_csv_rows(
   keep : Array[String],
   header : (Map[String, Int32]) -> Schema raise ClockError,
   consume : (Schema, Array[String], String) -> Unit raise ClockError,
+  record_lines? : Array[Int32],
   large~ : Bool = false,
 ) -> Unit raise ClockError {
   let mut layout : Schema? = None
@@ -203,6 +204,9 @@ fn[Schema] read_csv_rows(
             raise InvalidInput(here, "Wrong number of CSV fields")
           }
           consume(schema, row.fields, here)
+          if record_lines is Some(lines) {
+            lines.push(row.line)
+          }
         }
       }
     },

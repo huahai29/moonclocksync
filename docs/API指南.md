@@ -46,7 +46,7 @@ fn convert(
 
 使用 `ClockMark` 描述各设备看到的同步脉冲。每个 `DelayQuery` 给出起止读数和允许区间。调用 `bound_delays(marks[:], queries[:], 50, anchor_error_ms=0.05)`，或将两份 CSV 传给 `bound_delays_csv`。先看 `NetworkReport.status` 与 `reason`。存在矛盾时检查 `conflict_cycle`，其他情况可逐项读取 `delays`。`lower_path`、`upper_path` 均索引同一份 `nodes`。
 
-**0.14.0 推荐入口**。先用带名称和单位的参数创建策略。对多次采集可复用同一策略，每次调用重新拟合本批标记。
+**单批事件或多次不同的采集**可用带名称和单位的参数创建策略。对多次采集可复用同一策略，每次调用重新拟合本批标记。
 
 ```moonbit
 let policy = @clock.SyncPolicy::new(
@@ -56,6 +56,17 @@ let result = policy.align(marks, events)
 ```
 
 这里的 `marks` 和 `events` 分别为 `ClockMark` 和 `ClockEvent` 数组。在能抛出 `ClockError` 的函数内调用。若数据来自 CSV，可将最后一行换成 `policy.align_chunks(marks_csv, next)`。回调 `next` 每次返回 `Some(一块文本)`，结束时返回 `None`，读取失败时抛出 `ClockError`。导出前检查 `status`，仅成功时消费 `result.timeline_chunks()`。详见[大批量校准](联合校准.md#大批量校准)。
+
+**同一录制的多批事件**在 0.15.0 可复用以下快照。每批独立检查，换录制、换策略或重启时需重新拟合。
+
+```moonbit
+let snapshot = policy.fit(marks)
+let first = snapshot.align(batch_a)
+let second = snapshot.align(batch_b)
+let evidence = snapshot.explain(frame)
+```
+
+`frame` 是要复查的 `ClockEvent`。使用 CSV 时可选 `policy.fit_csv(marks_csv)` 和 `snapshot.align_chunks(next)`。参见[运行示例](../examples/snapshot/main.mbt)及[边界和生命周期](校准快照.md)。
 
 从 0.13.0 起，使用 `sync_clocks(marks, events, reference, max_rate_ppm, max_error_ms, anchor_error_ms=...)` 将 `ClockMark` 与 `ClockEvent` 直接送入[联合校准](联合校准.md)。CSV 字符串入口为 `sync_clocks_csv`。`JointReport.events` 是只读视图。先检查整批 `status`，仅 `Passed` 时可消费 `report.timeline_chunks()`。参见[可运行示例](../examples/sync/main.mbt)。
 
@@ -67,5 +78,6 @@ let result = policy.align(marks, events)
 2. `edge_bounds.mbt` 定义候选区间，`edge_sweep.mbt` 统计互选，`edge_extrapolation.mbt` 处理锚点之外的有限范围。带编号日志跳过此步。
 3. `screening.mbt` 与 `screening_trend.mbt` 处理异常点。`calibration.mbt` 拟合直线，`piecewise.mbt` 构造分段节点。`verification.mbt` 计算留出误差，`extrapolation.mbt` 检查已验证的外推距离。
 4. `conversion.mbt` 负责换算，`event_bounds.mbt` 和 `exact_clock.mbt` 计算验收界限。`timeline.mbt` 生成输出块。文件、管道和回执由 `cmd/main` 处理。
+5. `joint_snapshot.mbt` 保存联合校准结果，`joint_bounds.mbt` 计算精确边界，`joint_batch.mbt` 只保留当前批次的数据。`joint_evidence.mbt` 根据单条事件请求还原支持路径。
 
 完整签名见 [pkg.generated.mbti](../pkg.generated.mbti)。输入约束与阈值见[接口契约](接口契约.md)。

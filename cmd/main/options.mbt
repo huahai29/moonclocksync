@@ -1,6 +1,7 @@
 ///|
 let usage : String =
   #|MoonClockSync
+  #|  demo [--html]
   #|  plan DURATION_S --max-error-ms E --max-rate-ppm P [--anchor-error-ms J] [--model-margin-ms M]
   #|    [--max-consecutive-losses K] [--min-shared N] [--markers N]
   #|  align REFERENCE.csv DEVICE.csv NEW_TIMELINE.csv [--piecewise|--auto]
@@ -16,6 +17,7 @@ let usage : String =
   #|  explain MODEL.json CHECK_REF.csv CHECK_DEV.csv --event N --max-error-ms NUMBER [--independent]
   #|  diff OLD.json NEW.json CHECK_REF.csv CHECK_DEV.csv --max-error-ms NUMBER [--independent]
   #|  audit, explain and diff accept --training REF.csv DEV.csv, --events DEVICE.csv and --session ID.
+  #|  trace-sync REFERENCE MARKS.csv CLOCK TIME_S --max-rate-ppm P --max-error-ms E [--anchor-error-ms J]
   #|  sync REFERENCE MARKS.csv EVENTS.csv [NEW_TIMELINE.csv] --max-rate-ppm P --max-error-ms E [--anchor-error-ms J] [--html|--summary]
   #|  network MARKS.csv QUERIES.csv --max-rate-ppm P [--anchor-error-ms J] [--html]
   #|  inspect-staging DIRECTORY
@@ -109,7 +111,8 @@ fn parse_options(
     command == "check-model" ||
     inspect_saved
   let joint = command == "sync"
-  let network = command == "network" || joint
+  let trace = command == "trace-sync"
+  let network = command == "network" || joint || trace
   let mut summary = false
   let mut html = false
   let probe = command == "probe-edges" || network
@@ -139,11 +142,11 @@ fn parse_options(
       "--auto" if accepts_mode => mode = Auto
       "--piecewise" if accepts_mode => mode = Piecewise
       "--summary" if joint => summary = true
-      "--html" if network => html = true
+      "--html" if network && !trace => html = true
       "--receipt" if accepts_output || joint => receipt = true
       "--portable-output" if accepts_output || joint => portable_output = true
       "--refine" if accepts_edge => edge = { ..edge, refine: true, }
-      "--max-error-ms" if accepts_audit || joint => {
+      "--max-error-ms" if accepts_audit || joint || trace => {
         guard i < args.length() else {
           raise @clock.InvalidInput(arg, "Missing option value")
         }

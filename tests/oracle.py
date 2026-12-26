@@ -777,6 +777,80 @@ def verify_extreme_fits_and_relay(work: Path) -> None:
         assert Fraction(math.nextafter(high, -math.inf)) < hi <= Fraction(high)
 
 
+def verify_smooth_gap(work: Path) -> None:
+    # A quadratic clock has a linearly varying rate. The secant across
+    # the gap must equal the interpolated rate at its midpoint.
+    for direction in [1, -1]:
+        xs = sorted(Fraction(direction * x) for x in [0, 10, 20, 30, 40, 50, 60, 70, 140, 150])
+        ys = [x + x * x / 10_000_000 for x in xs]
+        start = 6 if direction == 1 else 0
+        slopes = [(ys[i+1] - ys[i]) / (xs[i+1] - xs[i]) for i in range(start, start + 3)]
+        assert 2 * slopes[1] == slopes[0] + slopes[2]
+        header = ["pulse_id", "device_time_s"]
+        dev = write_csv(work / "gap-dev.csv", header, [(i, float(x)) for i, x in enumerate(xs)])
+        for jump in [0, -1, 1]:
+            edge = 9 if direction == 1 else 0
+            ref = write_csv(work / "gap-ref.csv", header,
+                            [(i, float(y + Fraction(jump if i == edge else 0, 100))) for i, y in enumerate(ys)])
+            fit = json.loads(run_cli("align", ref, dev, work / f"gap-{direction}-{jump}.csv"))
+            if jump:
+                assert str(edge) in fit["rejected_ids"]
+            else:
+                assert not fit["rejected_ids"] and fit["coverage"]["long_gaps"] == 1
+
+
+def verify_sync_traces(work: Path) -> None:
+    # Derive each endpoint solely from public CSV rows + reported path.
+    # Fraction(float(...)) models the actual binary64 inputs, including 5e-324.
+    rate = Fraction(33.333) / 1_000_000
+    jitter = Fraction(0.013) / 1000
+    for origin, x, t, budget in [(1e18, 0.2, -2.125, 5000), (-1e18, 0.2, 0.2, 0),
+                                  (-0.1, 0.2, math.nextafter(0.2, 0), 1),
+                                  (0, 0, 5e-324, 0), (0.2, 0.2, 7.1, 0)]:
+        rows = [("R", "p", origin), ("C", "p", -0.7), ("C", "q", 0.1), ("B", "q", x)]
+        marks = write_csv(work / "proof.csv", ["clock", "pulse_id", "device_time_s"], rows)
+        trace = json.loads(run_cli("trace-sync", "R", marks, "B", t, "--max-rate-ppm", "33.333",
+                                   "--anchor-error-ms", "0.013", "--max-error-ms", budget,
+                                   status=0 if budget else 4))
+
+        def endpoint(path: list, lower: bool) -> Fraction:
+            ref, query = (path[-1], path[0]) if lower else (path[0], path[-1])
+            assert ref["clock"] == "R" and query["clock"] == "B" and query["time_s"] == t
+            for node in path:
+                if "mark_line" in node:
+                    line = node["mark_line"]
+                    assert 2 <= line <= len(rows) + 1
+                    assert rows[line - 2] == (node["clock"], node["observed_pulse"], node["time_s"])
+                elif "clock" in node:
+                    assert node is query
+            weight = Fraction(0)
+            for a, b in zip(path, path[1:]):
+                if "pulse_id" in a or "pulse_id" in b:
+                    mark, pulse = (a, b) if "pulse_id" in b else (b, a)
+                    assert mark["observed_pulse"] == pulse["pulse_id"]
+                    weight += jitter
+                else:
+                    assert a["clock"] == b["clock"]
+                    delta = Fraction(b["time_s"]) - Fraction(a["time_s"])
+                    weight += delta + (0 if a["clock"] == "R" else abs(delta) * rate)
+            return Fraction(ref["time_s"]) + (-weight if lower else weight)
+
+        lo = endpoint(trace["lower_path"], True)
+        hi = endpoint(trace["upper_path"], False)
+        mid = Fraction(origin) + Fraction(0.1) - Fraction(-0.7) + Fraction(t) - Fraction(x)
+        radius = 4 * jitter + rate * (Fraction(0.1) - Fraction(-0.7) + abs(Fraction(t) - Fraction(x)))
+        assert (lo, hi) == (mid - radius, mid + radius)
+        event, = trace["report"]["events"]
+        a, b = event["earliest_s"], event["latest_s"]
+        assert Fraction(a) <= lo < Fraction(math.nextafter(a, math.inf))
+        assert Fraction(math.nextafter(b, -math.inf)) < hi <= Fraction(b)
+        assert event["aligned_time_s"] == float(mid)
+        exact = (abs(Fraction(float(mid)) - mid) + radius) * 1000
+        worst = event["worst_error_ms"]
+        assert Fraction(math.nextafter(worst, -math.inf)) < exact <= Fraction(worst)
+        assert (event["status"] == "passed") == (exact <= budget)
+
+
 def verify_joint_rounding(work: Path) -> None:
     # Only one relay path. Four independent mark errors, two rate terms.
     times = [(i * 0.03125 + 0.1) for i in range(-40, 41)]
@@ -857,6 +931,8 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="moonclocksync-oracle-") as temp_dir:
         work = Path(temp_dir).resolve()  # Expand Windows 8.3 aliases before invoking the CLI.
         verify_rounding_and_inferred_edges(work)
+        verify_smooth_gap(work)
+        verify_sync_traces(work)
         verify_joint_rounding(work)
         verify_extreme_fits_and_relay(work)
         verify_offset_precision(work)
@@ -875,7 +951,7 @@ def main() -> None:
         verify_saved_comparison(work)
         verify_phase_and_search(work)
         verify_sessions_and_continuity(work)
-    print("Oracle checks passed: 162 remote conversions, global edge constraints, 324 joint rounding cases, extreme OLS, 65 exact relay intervals, exact offset ranking, binary64 limits, cancellation, edge boundaries, examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, marker grids, cyclic drift, saved-model differences, phase search, sessions and continuity.")
+    print("Oracle checks passed: 162 remote conversions, global edge constraints, 324 joint rounding cases, 10 exact path endpoints, 6 boundary gap fits, extreme OLS, 65 exact relay intervals, exact offset ranking, binary64 limits, cancellation, edge boundaries, examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, marker grids, cyclic drift, saved-model differences, phase search, sessions and continuity.")
 
 
 if __name__ == "__main__":
