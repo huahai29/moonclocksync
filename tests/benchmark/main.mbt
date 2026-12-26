@@ -181,6 +181,18 @@ fn workload(task : String, quick : Bool) -> Json raise {
       let n = if quick { 4096 } else { 200000 }
       (n, timeline(n))
     }
+    "network" => {
+      let n = if quick { 16 } else { 128 }
+      (n, network_bench(n))
+    }
+    "joint" => {
+      let n = if quick { 2048 } else { 100000 }
+      (n, joint_bench(n))
+    }
+    "conflict" => {
+      let n = if quick { 64 } else { 512 }
+      (n, conflict_bench(n))
+    }
     _ => fail("Unknown benchmark")
   }
   assert_eq(
@@ -203,7 +215,9 @@ fn workload(task : String, quick : Bool) -> Json raise {
 fn main {
   guard @env.args()[:] is [.., task, mode] &&
     (mode == "quick" || mode == "full") else {
-    abort("Expected {calibrate,audit,edges,csv,timeline} {quick,full}")
+    abort(
+      "Expected {calibrate,audit,edges,csv,timeline,network,joint,conflict} {quick,full}",
+    )
   }
   println(workload(task, mode == "quick").stringify()) catch {
     e => abort("Benchmark error: \{e}")

@@ -109,14 +109,22 @@ fn ClockGraph::potentials(self : ClockGraph) -> Potentials {
   let n = self.nodes.length()
   let h = Array::make(n, 0N)
   let prev = Array::make(n, -1)
+  // A source with unchanged potential cannot relax an edge that was
+  // already considered. Clearing before scanning retains back edges.
+  let active = Array::make(n, true)
   let mut last = -1
   for _ in 0..<n {
     last = -1
     for a, arcs in self.edges.iter2() {
+      if !active[a] {
+        continue
+      }
+      active[a] = false
       for edge in arcs {
         let alt = h[a] + edge.cost
         if alt < h[edge.dest] {
           h[edge.dest] = alt
+          active[edge.dest] = true
           prev[edge.dest] = a
           last = edge.dest
         }

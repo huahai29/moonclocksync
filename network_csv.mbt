@@ -17,7 +17,10 @@ fn network_columns(
 }
 
 ///|
-fn read_clock_marks(marks_csv : String) -> Array[ClockMark] raise ClockError {
+fn read_clock_marks(
+  marks_csv : String,
+  limit~ : Int32 = 512,
+) -> Array[ClockMark] raise ClockError {
   let marks : Array[ClockMark] = []
   let keys = ["clock", "pulse_id", "device_time_s"]
   read_csv_rows(
@@ -26,7 +29,7 @@ fn read_clock_marks(marks_csv : String) -> Array[ClockMark] raise ClockError {
     keys + ["session_id"],
     cols => network_columns(cols, keys, "marks"),
     (idx, cells, here) => {
-      guard marks.length() < 512 else {
+      guard marks.length() < limit else {
         raise InvalidInput(here, "Too many marks")
       }
       marks.push({

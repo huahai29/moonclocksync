@@ -770,7 +770,18 @@ def verify_joint_rounding(work: Path) -> None:
         report = json.loads(run_cli("sync", "R", marks, events, "--max-rate-ppm", "36.125",
                                     "--anchor-error-ms", "0.05", "--max-error-ms", "5000"))
         assert len(report["events"]) == len(times)
-        for row in report["events"]:
+        timeline = work / f"relay-{ref}.csv"
+        summary = json.loads(run_cli("sync", "R", marks, events, timeline, "--summary",
+                                     "--max-rate-ppm", "36.125", "--anchor-error-ms", "0.05",
+                                     "--max-error-ms", "5000"))
+        assert summary["aligned_count"] == len(times)
+        assert summary["worst_event"] == max(report["events"], key=lambda e: e["worst_error_ms"])
+        with timeline.open(newline="", encoding="utf8") as handle:
+            rows = list(csv.DictReader(handle))
+        for raw, row in zip(rows, report["events"], strict=True):
+            assert raw["id"] == row["id"]
+            for field in ("device_time_s", "aligned_time_s", "earliest_s", "latest_s", "worst_error_ms"):
+                assert float(raw[field]) == float(row[field])
             a = Fraction(0.1) - Fraction(-0.7)
             b = Fraction(times[int(row["id"])]) - Fraction(0.2)
             mid = Fraction(ref) + a + b

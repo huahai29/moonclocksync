@@ -10,13 +10,24 @@ MoonClockSync 用同步脉冲对齐设备日志，逐条判断事件的时间精
 
 ## 让三台设备使用同一时间轴
 
-0.13.0 的 `sync` 允许相机通过采集器间接连接控制器。以下命令需要包含此版本的源码，在项目根目录运行。请使用新的输出文件名。
+从 0.13.0 起，`sync` 允许相机通过采集器间接连接控制器。以下命令需要包含此版本的源码，在项目根目录运行。请使用新的输出文件名。
 
 ```sh
 moon run --target js cmd/main -- sync PLC examples/sync-marks.csv examples/sync-events.csv --max-rate-ppm 50 --anchor-error-ms 0.05 --max-error-ms 1 --html > sync.html
 ```
 
 打开 `sync.html`，相机第 55 秒的曝光映射到控制器第 107 秒，最坏误差为 **0.55 ms**。将标记表换成 `examples/sync-faults.csv`，可查看异常区间和冲突回路。若要导出 CSV，请用 `timeline.csv --receipt` 替换 `--html > sync.html`。时钟回退、约束矛盾、未连通或精度不足时会阻止导出。详见[联合校准](docs/联合校准.md)与[0.13.0 验收](docs/0.13.0验收.md)。
+
+### 一次导出百万条事件
+
+使用 0.14.0 源码，在项目根目录执行以下命令。`--summary` 逐块读取事件，报告只保留数量、最坏事件和诊断。CSV 仍含所有事件。请为两个输出使用新路径。
+
+```sh
+moon run --target js cmd/main -- sync PLC examples/sync-marks.csv examples/sync-events.csv batch.csv --summary --receipt --max-rate-ppm 50 --anchor-error-ms 0.05 --max-error-ms 1 > batch.json
+moon run --target js cmd/main -- verify-receipt batch.json batch.csv
+```
+
+此模式和 `SyncPolicy` 支持 32 台设备、2,048 条标记和 1,000,000 条事件。为保证整批排序和校验，内存随事件数增长。[三设备回放](docs/三设备回放.md)对两次公开录制做了 4,710 次留出比较。参考[本版验收与性能数据](docs/0.14.0验收.md)和 [MoonBit 示例](examples/sync/main.mbt)。
 
 ## 三台设备间的延迟能否达标
 
@@ -322,7 +333,7 @@ node tests/consistency.mjs
 | `device_time_s` | 设备本地时钟的时间值，单位为秒，必须为有限数值。 |
 | `event` | 可选的事件标签。普通事件的 `pulse_id` 留空，且需要填写事件标签。 |
 
-表头字段可以按任意顺序排列，工具会忽略其他字段。支持带引号的字段、UTF-8 BOM、CRLF 和 LF。每份输入最多支持 100,000 行、256 列。CLI 读取上限为 8 MiB（模型报告为 64 MiB），核心库字符串解析上限为 8,388,608 个 UTF-16 code units。只在一台设备中出现的脉冲也会保留在时间轴中，模型拟合使用两台设备共有的脉冲。输出按校准后的时间排序，并保留每条记录的原始时间戳和来源。两条设备记录因浮点精度映射到同一时刻时，按原始设备时间排序。
+表头字段可以按任意顺序排列，工具会忽略其他字段。支持带引号的字段、UTF-8 BOM、CRLF 和 LF。除 `sync --summary` 的事件表外，每份输入最多支持 100,000 行、256 列。CLI 读取上限为 8 MiB（模型报告为 64 MiB），核心库字符串解析上限为 8,388,608 个 UTF-16 code units。只在一台设备中出现的脉冲也会保留在时间轴中，模型拟合使用两台设备共有的脉冲。输出按校准后的时间排序，并保留每条记录的原始时间戳和来源。两条设备记录因浮点精度映射到同一时刻时，按原始设备时间排序。
 
 `align` 至少需要 3 个时间戳互异的共有脉冲。匹配到至少 6 个脉冲时，工具以分离点对的斜率中位数估算初始速率，并用两台设备各自的时间戳中位数居中。筛选时，优先用邻近脉冲估算局部漂移，再对相对于局部趋势的偏差使用中位数绝对偏差（MAD）阈值。可用的局部估算不足时使用整体残差中位数。阈值最低为 1 ms，筛选后使用有效脉冲重新拟合。匹配到 3 至 5 个脉冲时，直接进行线性拟合。`verify` 至少需要 8 个共有脉冲。
 

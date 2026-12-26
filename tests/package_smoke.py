@@ -35,7 +35,7 @@ def main():
             assert {"network.mbt", "network_graph.mbt", "network_csv.mbt", "examples/network/main.mbt",
                     "examples/network-marks.csv", "examples/network-queries.csv", "cmd/main/receipt.mbt",
                     "cmd/main/network_report.mbt", "cmd/main/report_style.mbt"} <= set(names)
-            assert {"joint.mbt", "joint_bounds.mbt", "joint_csv.mbt", "joint_diagnostics.mbt",
+            assert {"joint.mbt", "joint_batch.mbt", "cmd/main/sync_summary.mbt", "joint_bounds.mbt", "joint_csv.mbt", "joint_diagnostics.mbt",
                     "examples/sync/main.mbt", "examples/sync-marks.csv", "examples/sync-events.csv",
                     "examples/sync-faults.csv", "cmd/main/joint_report.mbt"} <= set(names)
             package.extractall(library)

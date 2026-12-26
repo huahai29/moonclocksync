@@ -16,7 +16,7 @@ let usage : String =
   #|  explain MODEL.json CHECK_REF.csv CHECK_DEV.csv --event N --max-error-ms NUMBER [--independent]
   #|  diff OLD.json NEW.json CHECK_REF.csv CHECK_DEV.csv --max-error-ms NUMBER [--independent]
   #|  audit, explain and diff accept --training REF.csv DEV.csv, --events DEVICE.csv and --session ID.
-  #|  sync REFERENCE MARKS.csv EVENTS.csv [NEW_TIMELINE.csv] --max-rate-ppm P --max-error-ms E [--anchor-error-ms J] [--html]
+  #|  sync REFERENCE MARKS.csv EVENTS.csv [NEW_TIMELINE.csv] --max-rate-ppm P --max-error-ms E [--anchor-error-ms J] [--html|--summary]
   #|  network MARKS.csv QUERIES.csv --max-rate-ppm P [--anchor-error-ms J] [--html]
   #|  inspect-staging DIRECTORY
   #|  verify-receipt REPORT.json TIMELINE.csv
@@ -33,6 +33,7 @@ priv struct CommandOptions {
   edge : @clock.EdgeMatchingOptions
   max_error_ms : Double?
   portable_output : Bool
+  summary : Bool
   html : Bool
   receipt : Bool
   mut published : Bool
@@ -109,6 +110,7 @@ fn parse_options(
     inspect_saved
   let joint = command == "sync"
   let network = command == "network" || joint
+  let mut summary = false
   let mut html = false
   let probe = command == "probe-edges" || network
   let mut options = true
@@ -136,6 +138,7 @@ fn parse_options(
     match arg {
       "--auto" if accepts_mode => mode = Auto
       "--piecewise" if accepts_mode => mode = Piecewise
+      "--summary" if joint => summary = true
       "--html" if network => html = true
       "--receipt" if accepts_output || joint => receipt = true
       "--portable-output" if accepts_output || joint => portable_output = true
@@ -254,6 +257,7 @@ fn parse_options(
     max_error_ms,
     portable_output,
     receipt,
+    summary,
     html,
     published: false,
     strict,

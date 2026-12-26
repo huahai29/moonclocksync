@@ -20,6 +20,7 @@
     "exact_clock.mbt": 0,
     "extrapolation.mbt": 0,
     "joint.mbt": 0,
+    "joint_batch.mbt": 0,
     "joint_bounds.mbt": 0,
     "joint_csv.mbt": 0,
     "joint_diagnostics.mbt": 0,

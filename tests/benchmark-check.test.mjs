@@ -13,7 +13,8 @@ function report() {
       mode: 'full', suite: '1'.repeat(64), options: '0'.repeat(64), platform: 'test',
       kernel: 'kernel', arch: 'test', cpu: 'test', cores: 1, node: 'v22', moonc: 'v1.0',
     },
-    cases: { calibrate: row(16000, 15999), audit: row(16000, 16000), edges: row(100000, 99999), csv: row(100000, 100000), timeline: row(200000, 200000) },
+    cases: { calibrate: row(16000, 15999), audit: row(16000, 16000), edges: row(100000, 99999), csv: row(100000, 100000), timeline: row(200000, 200000),
+      network: row(128, 128), joint: row(100000, 100000), conflict: row(512, 512) },
   };
 }
 
@@ -76,5 +77,16 @@ test('empty saved data never disables the requested comparison', () => {
   assert.deepEqual(readBaseline(JSON.stringify(report()), environment), report());
   for (const value of [null, false, 0, '', {}, []]) {
     assert.throws(() => readBaseline(JSON.stringify(value), environment));
+  }
+});
+
+test('clock network, alignment and fault workloads each enforce their declared size', () => {
+  for (const name of ['network', 'joint', 'conflict']) {
+    const changed = report();
+    changed.cases[name].checked--;
+    assert.throws(() => summarize(changed));
+    const slow = report();
+    slow.cases[name].ms.fill(200);
+    assert.deepEqual(regressions(slow, report()), [name + ' time']);
   }
 });

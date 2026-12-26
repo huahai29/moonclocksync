@@ -15,23 +15,42 @@ fn run_sync(options : CommandOptions) -> Unit raise @clock.ClockError {
       "sync", "Use --html without OUT.csv and delivery flags only with OUT.csv",
     )
   }
-  let result = @clock.sync_clocks_csv(
-    read_text(paths[1]),
-    read_text(paths[2]),
-    paths[0],
-    ppm,
-    limit,
-    anchor_error_ms=policy.anchor_error_ms,
-  )
+  guard !(options.summary && options.html) else {
+    raise @clock.InvalidInput("sync", "Choose either --summary or --html")
+  }
+  let marks = read_text(paths[1])
+  let result = if options.summary {
+    let config = @clock.SyncPolicy::new(
+      paths[0],
+      max_rate_ppm=ppm,
+      max_error_ms=limit,
+      anchor_error_ms=policy.anchor_error_ms,
+    )
+    read_chunks(
+      paths[2],
+      next => config.align_chunks(marks, next),
+      limit_mib=128,
+    )
+  } else {
+    @clock.sync_clocks_csv(
+      marks,
+      read_text(paths[2]),
+      paths[0],
+      ppm,
+      limit,
+      anchor_error_ms=policy.anchor_error_ms,
+    )
+  }
   let ok = gate_passed(result.status)
   if options.html {
     print_report(joint_html(result), false)
     return
   }
+  let data = if options.summary { sync_summary(result) } else { Json(result) }
   let report = if ok && paths.length() == 4 {
-    publish_csv(paths[3], result.timeline_chunks(), options, Json(result))
+    publish_csv(paths[3], result.timeline_chunks(), options, data)
   } else {
-    Json(result)
+    data
   }
   print_report(with_generator(report).stringify(indent=2), options.published)
 }

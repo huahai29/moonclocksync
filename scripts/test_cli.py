@@ -355,6 +355,64 @@ class CliTest(unittest.TestCase):
         self.assertTrue(out.exists())
         self.run_cli(*cmd, status=2)
 
+    def test_summary_scale_and_receipt(self):
+        # Set MCS_FULL_SCALE=1 to repeat the million-row acceptance case.
+        full = os.environ.get("MCS_FULL_SCALE") == "1"
+        count = 1_000_000 if full else 100_001
+        marks = self.emit("many-marks.csv", ["clock", "pulse_id", "device_time_s"],
+                          ((f"d{d}", f"p{i}", i * 16 + d) for d in range(32) for i in range(64)))
+        events = self.emit("events.csv", ["id", "clock", "device_time_s"],
+                           ((f"e{i}", f"d{i % 32}", i / 1024 + i % 32) for i in reversed(range(count))))
+        target = self.work / "timeline.csv"
+        args = ["sync", "d0", marks, events, "--max-rate-ppm", "125", "--anchor-error-ms", "0.125",
+                "--max-error-ms", "1.25"]
+        report = self.json_cli(*args, target, "--summary", "--receipt")
+        self.assertEqual(report["aligned_count"], count)
+        self.assertEqual(report["insufficient_count"], 0)
+        self.assertNotIn("events", report)
+        self.assertEqual(report["worst_event"]["id"], "e8191")
+        self.assertEqual(report["receipt"]["sha256"], hashlib.sha256(target.read_bytes()).hexdigest())
+        # Reference and device have integral offsets. Only the nearest
+        # synchronous reading and its two readout errors limit each event.
+        with target.open(encoding="utf8", newline="") as handle:
+            rows = csv.reader(handle)
+            next(rows)
+            seen = 0
+            for i, (eid, clock, t, aligned, lo, hi, worst) in enumerate(rows):
+                expected = i / 1024
+                width = 0.0 if i % 32 == 0 else 0.25 + min(i % 16384, 16384 - i % 16384) / 8192
+                if not (eid == f"e{i}" and clock == f"d{i % 32}" and float(t) == expected + i % 32
+                        and float(aligned) == expected and float(worst) == width
+                        and float(lo) <= expected <= float(hi)):
+                    self.fail(f"wrong timestamp or bound at {i}")
+                seen += 1
+            self.assertEqual(seen, count)
+        if full:
+            with events.open("a", encoding="ascii") as handle:
+                handle.write("last,d0,12\\n")
+            blocked = self.work / "too-many.csv"
+            self.run_cli(*args, "--summary", blocked, status=2)
+            self.assertFalse(blocked.exists())
+
+    def test_summary_refuses_partial_output_and_incompatible_flags(self):
+        marks = ROOT / "examples/sync-marks.csv"
+        events = ROOT / "examples/sync-events.csv"
+        out = self.work / "blocked.csv"
+        args = ["sync", "PLC", "--summary", "--max-rate-ppm", "50",
+                "--anchor-error-ms", "0.05", "--max-error-ms", "0.5"]
+        report = self.json_cli(*args, marks, events, out, "--receipt", status=4)
+        self.assertEqual(report["worst_event"]["id"], "frame")
+        self.assertEqual(report["insufficient_count"], 1)
+        self.assertNotIn("receipt", report)
+        conflict = self.json_cli(*args, ROOT / "examples/sync-faults.csv", events, out, status=4)
+        self.assertEqual(conflict["aligned_count"], 0)
+        self.assertIsNone(conflict["worst_event"])
+        self.assertEqual(conflict["repair_candidates"], ["DAQ"])
+        self.run_cli(*args, marks, events, "--html", status=2)
+        self.run_cli(*args, marks, events, "--summary", status=2)
+        self.run_cli("network", marks, events, "--summary", status=2)
+        self.assertFalse(out.exists())
+
     def test_joint_export_and_gate(self):
         marks = ROOT / "examples/sync-marks.csv"
         events = ROOT / "examples/sync-events.csv"

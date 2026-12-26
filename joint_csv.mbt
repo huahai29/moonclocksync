@@ -8,29 +8,59 @@ pub fn sync_clocks_csv(
   max_error_ms : Double,
   anchor_error_ms~ : Double = 0.0,
 ) -> JointReport raise ClockError {
-  let marks = read_clock_marks(marks_csv)
-  let events : Array[ClockEvent] = []
-  let keys = ["id", "clock", "device_time_s"]
-  read_csv_rows(
-    single_chunk(events_csv),
-    "events",
-    keys + ["session_id"],
-    cols => network_columns(cols, keys, "events"),
-    (idx, cells, here) => {
-      events.push({
-        id: cells[idx[0]].trim().to_owned(),
-        clock: cells[idx[1]].trim().to_owned(),
-        time_s: read_timestamp(cells[idx[2]], here),
-      })
-    },
-  )
-  sync_clocks(
-    marks,
-    events,
+  let policy = SyncPolicy::new(
     reference,
-    max_rate_ppm,
-    max_error_ms,
+    max_rate_ppm~,
+    max_error_ms~,
     anchor_error_ms~,
+  )
+  policy.read_events(marks_csv, single_chunk(events_csv), large=false)
+}
+
+///|
+/// Read the event stream once. The returned sorted timeline and the
+/// uniqueness index use O(events) space. None denotes end of input.
+pub fn SyncPolicy::align_chunks(
+  self : SyncPolicy,
+  marks_csv : String,
+  next : () -> String? raise ClockError,
+) -> JointReport raise ClockError {
+  self.read_events(marks_csv, next, large=true)
+}
+
+///|
+fn SyncPolicy::read_events(
+  self : SyncPolicy,
+  marks_csv : String,
+  next : () -> String? raise ClockError,
+  large~ : Bool,
+) -> JointReport raise ClockError {
+  let marks = read_clock_marks(marks_csv, limit=if large { 2048 } else { 512 })
+  let names : Map[String, String] = Map([])
+  for mark in marks {
+    names.set(mark.clock, mark.clock)
+  }
+  let keys = ["id", "clock", "device_time_s"]
+  self.collect(
+    marks,
+    emit => {
+      read_csv_rows(
+        next,
+        "events",
+        keys + ["session_id"],
+        cols => network_columns(cols, keys, "events"),
+        (idx, cells, here) => {
+          let clock = cells[idx[1]].trim().to_owned()
+          emit({
+            id: cells[idx[0]].trim().to_owned(),
+            clock: names.get(clock).unwrap_or(clock),
+            time_s: read_timestamp(cells[idx[2]], here),
+          })
+        },
+        large~,
+      )
+    },
+    large~,
   )
 }
 

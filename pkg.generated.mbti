@@ -673,6 +673,16 @@ pub struct SyncPlan {
 }
 pub fn SyncPlan::to_json(Self) -> @json.Json
 
+pub struct SyncPolicy {
+  reference : String
+  max_rate_ppm : Double
+  max_error_ms : Double
+  anchor_error_ms : Double
+}
+pub fn SyncPolicy::align(Self, ArrayView[ClockMark], ArrayView[ClockEvent]) -> JointReport raise ClockError
+pub fn SyncPolicy::align_chunks(Self, String, () -> String? raise ClockError) -> JointReport raise ClockError
+pub fn SyncPolicy::new(String, max_rate_ppm~ : Double, max_error_ms~ : Double, anchor_error_ms? : Double) -> Self raise ClockError
+
 #derive(@json.ToJson)
 pub struct Verification {
   matched_pulses : Int32

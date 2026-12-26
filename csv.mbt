@@ -38,6 +38,7 @@ fn scan_csv(
   source : String,
   keep : Array[String],
   emit : (CsvRow) -> Unit raise ClockError,
+  large~ : Bool = false,
 ) -> Unit raise ClockError {
   let mut fields : Array[String] = []
   let cell = StringBuilder()
@@ -50,6 +51,8 @@ fn scan_csv(
   let mut after_cr = false
   let mut units = 0
   let mut rows = 0
+  let max_rows = if large { 1_000_000 } else { 100_000 }
+  let max_units = if large { 134_217_728 } else { 8_388_608 }
   let mut nonblank = false
   while true {
     let chunk = next()
@@ -59,8 +62,8 @@ fn scan_csv(
       raise InvalidInput(source, "Unclosed quote from line \{row_line}")
     }
     let input = chunk.unwrap_or("\n")
-    if chunk is Some(_) && input.length() > 8_388_608 - units {
-      raise InvalidInput(source, "CSV exceeds 8388608 code units")
+    if chunk is Some(_) && input.length() > max_units - units {
+      raise InvalidInput(source, "CSV exceeds \{max_units} code units")
     }
     for index, ch in input.iter2() {
       if units == 0 && index == 0 && ch == '\u{FEFF}' {
@@ -80,8 +83,8 @@ fn scan_csv(
             }
           } else {
             if column != 0 || state == Closed || nonblank {
-              if rows >= 100_001 {
-                raise InvalidInput(source, "CSV exceeds 100000 data rows")
+              if rows > max_rows {
+                raise InvalidInput(source, "CSV exceeds \{max_rows} data rows")
               }
               if selected {
                 fields.push(cell.to_string())
@@ -165,36 +168,46 @@ fn[Schema] read_csv_rows(
   keep : Array[String],
   header : (Map[String, Int32]) -> Schema raise ClockError,
   consume : (Schema, Array[String], String) -> Unit raise ClockError,
+  large~ : Bool = false,
 ) -> Unit raise ClockError {
   let mut layout : Schema? = None
   let mut width = 0
-  scan_csv(next, source, keep, row => {
-    match layout {
-      None => {
-        let columns : Map[String, Int32] = Map([])
-        let names : Map[String, Bool] = Map([])
-        for field in row.fields {
-          let name = field.trim().to_owned()
-          guard !name.is_empty() && !names.contains(name) else {
-            raise InvalidInput(source, "Empty or duplicate CSV header: \{name}")
+  scan_csv(
+    next,
+    source,
+    keep,
+    row => {
+      match layout {
+        None => {
+          let columns : Map[String, Int32] = Map([])
+          let names : Map[String, Bool] = Map([])
+          for field in row.fields {
+            let name = field.trim().to_owned()
+            guard !name.is_empty() && !names.contains(name) else {
+              raise InvalidInput(
+                source,
+                "Empty or duplicate CSV header: \{name}",
+              )
+            }
+            names.set(name, true)
+            if keep.contains(name) {
+              columns.set(name, columns.length())
+            }
           }
-          names.set(name, true)
-          if keep.contains(name) {
-            columns.set(name, columns.length())
+          width = row.width
+          layout = Some(header(columns))
+        }
+        Some(schema) => {
+          let here = "\{source} line \{row.line}"
+          guard row.width == width else {
+            raise InvalidInput(here, "Wrong number of CSV fields")
           }
+          consume(schema, row.fields, here)
         }
-        width = row.width
-        layout = Some(header(columns))
       }
-      Some(schema) => {
-        let here = "\{source} line \{row.line}"
-        guard row.width == width else {
-          raise InvalidInput(here, "Wrong number of CSV fields")
-        }
-        consume(schema, row.fields, here)
-      }
-    }
-  })
+    },
+    large~,
+  )
   guard layout is Some(_) else {
     raise InvalidInput(source, "Missing CSV header")
   }

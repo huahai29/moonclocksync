@@ -10,9 +10,9 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const suite = ['tests/benchmark/main.mbt', 'tests/benchmark/moon.pkg'];
-const tasks = ['calibrate', 'audit', 'edges', 'csv', 'timeline'];
-const sizes = { quick: [1000, 512, 2048, 2048, 4096], full: [16000, 16000, 100000, 100000, 200000] };
+const suite = ['tests/benchmark/main.mbt', 'tests/benchmark/joint.mbt', 'tests/benchmark/moon.pkg'];
+const tasks = ['calibrate', 'audit', 'edges', 'csv', 'timeline', 'network', 'joint', 'conflict'];
+const sizes = { quick: [1000, 512, 2048, 2048, 4096, 16, 2048, 64], full: [16000, 16000, 100000, 100000, 200000, 128, 100000, 512] };
 const samples = { quick: 1, full: 5 };
 const sha = text => createHash('sha256').update(text).digest('hex');
 const digest = /^[0-9a-f]{64}$/;

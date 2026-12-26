@@ -45,28 +45,75 @@ pub struct JointReport {
 pub extend JointReport with ToJson::{to_json}
 
 ///|
-fn joint_units(
+/// Map all devices to one reference. Per-clock marks must be in acquisition
+/// order. Every observation, including the reference, has its own error band.
+/// A candidate removal is diagnostic only and is never applied to the fit.
+pub fn sync_clocks(
   marks : ArrayView[ClockMark],
   events : ArrayView[ClockEvent],
   reference : String,
-  ppm : Double,
-  noise : Double,
-  limit : Double,
-) -> ClockUnits raise ClockError {
-  guard marks.length() > 0 &&
-    marks.length() <= 512 &&
-    events.length() > 0 &&
-    events.length() <= 100000 else {
-    raise InvalidInput("sync", "Expected 1..512 marks and 1..100000 events")
+  max_rate_ppm : Double,
+  max_error_ms : Double,
+  anchor_error_ms~ : Double = 0.0,
+) -> JointReport raise ClockError {
+  let policy = SyncPolicy::new(
+    reference,
+    max_rate_ppm~,
+    max_error_ms~,
+    anchor_error_ms~,
+  )
+  policy.align_batch(marks, events, large=false)
+}
+
+///|
+/// Named parameters avoid swapping the rate limit with the time budget.
+pub struct SyncPolicy {
+  reference : String
+  max_rate_ppm : Double
+  max_error_ms : Double
+  anchor_error_ms : Double
+}
+
+///|
+/// All rates are relative to the reference. Each mark has its own error.
+pub fn SyncPolicy::new(
+  reference : String,
+  max_rate_ppm~ : Double,
+  max_error_ms~ : Double,
+  anchor_error_ms~ : Double = 0,
+) -> SyncPolicy raise ClockError {
+  guard network_id(reference) else {
+    raise InvalidInput("reference", "Invalid clock ID")
   }
-  guard ppm >= 0 && ppm < 1000000 else {
+  guard max_rate_ppm >= 0 && max_rate_ppm < 1000000 else {
     raise InvalidInput("max_rate_ppm", "Expected a rate in [0, 1000000)")
   }
-  require_nonnegative(noise, "anchor_error_ms")
-  require_nonnegative(limit, "max_error_ms")
-  let clocks : Map[String, Bool] = Map([])
+  require_nonnegative(anchor_error_ms, "anchor_error_ms")
+  require_nonnegative(max_error_ms, "max_error_ms")
+  { reference, max_rate_ppm, max_error_ms, anchor_error_ms, }
+}
+
+///|
+priv struct JointFit {
+  units : ClockUnits
+  rows : Map[String, Array[(Double, Int32)]]
+  bands : Array[OffsetBand?]
+}
+
+///|
+fn SyncPolicy::prepare(
+  self : SyncPolicy,
+  marks : ArrayView[ClockMark],
+  clocks : Map[String, Bool],
+  large~ : Bool,
+) -> (JointReport, JointFit?) raise ClockError {
+  let { reference, max_rate_ppm, max_error_ms, anchor_error_ms, } = self
+  let mark_limit = if large { 2048 } else { 512 }
+  let device_limit = if large { 32 } else { 16 }
+  guard marks.length() > 0 && marks.length() <= mark_limit else {
+    raise InvalidInput("sync", "Expected 1..\{mark_limit} marks")
+  }
   let seen : Map[(String, String), Bool] = Map([])
-  let ids : Map[String, Bool] = Map([])
   let mut bits = 0
   for m in marks {
     let key = (m.clock, m.pulse_id)
@@ -80,41 +127,13 @@ fn joint_units(
     seen.set(key, true)
     bits = bits.max(clock_precision(m.time_s))
   }
-  guard clocks.contains(reference) && clocks.length() <= 16 else {
+  guard clocks.contains(reference) && clocks.length() <= device_limit else {
     raise InvalidInput(
-      "sync", "Expected a known reference and at most 16 clocks",
+      "sync",
+      "Expected a known reference and at most \{device_limit} clocks",
     )
   }
-  for e in events {
-    guard network_id(e.id) &&
-      !ids.contains(e.id) &&
-      clocks.contains(e.clock) &&
-      e.time_s.is_finite() else {
-      raise InvalidInput(
-        "sync", "Duplicate event ID, unknown clock or invalid event",
-      )
-    }
-    ids.set(e.id, true)
-    bits = bits.max(clock_precision(e.time_s))
-  }
-  ClockUnits::new(bits, ppm, noise, limit)
-}
-
-///|
-/// Map all devices to one reference. Per-clock marks must be in acquisition
-/// order. Every observation, including the reference, has its own error band.
-/// A candidate removal is diagnostic only and is never applied to the fit.
-pub fn sync_clocks(
-  marks : ArrayView[ClockMark],
-  events : ArrayView[ClockEvent],
-  reference : String,
-  max_rate_ppm : Double,
-  max_error_ms : Double,
-  anchor_error_ms~ : Double = 0.0,
-) -> JointReport raise ClockError {
-  let u = joint_units(
-    marks, events, reference, max_rate_ppm, anchor_error_ms, max_error_ms,
-  )
+  let u = ClockUnits::new(bits, max_rate_ppm, anchor_error_ms, max_error_ms)
   let (devices, faults, broken) = diagnose_clocks(marks, reference, u)
   let result : JointReport = {
     reference,
@@ -130,7 +149,7 @@ pub fn sync_clocks(
     events: [],
   }
   if broken {
-    return result
+    return (result, None)
   }
   let graph = reference_graph(marks, reference, u)
   let h = match graph.potentials() {
@@ -138,12 +157,15 @@ pub fn sync_clocks(
     Inconsistent(cycle) => {
       let conflict = cycle.map(i => graph.nodes[i])
       let candidates = removable_clocks(marks, reference, conflict, u)
-      return {
-        ..result,
-        reason: "inconsistent_clocks",
-        conflict,
-        repair_candidates: candidates,
-      }
+      return (
+        {
+          ..result,
+          reason: "inconsistent_clocks",
+          conflict,
+          repair_candidates: candidates,
+        },
+        None,
+      )
     }
   }
   let origin = graph.times[reference][0]
@@ -156,40 +178,7 @@ pub fn sync_clocks(
     }
   }
   if disconnected {
-    return { ..result, reason: "disconnected", }
+    return ({ ..result, reason: "disconnected", }, None)
   }
-  let timeline : Array[JointEvent] = []
-  let mut passed = true
-  for e in events {
-    let row = if e.clock == reference {
-      joint_event(e, u, {
-        lower: u.micros(e.time_s),
-        upper: u.micros(e.time_s),
-      })
-    } else {
-      joint_event(
-        e,
-        u,
-        interpolate_band(graph.times[e.clock], bands, e.time_s, u),
-      )
-    }
-    if row.status != Passed {
-      passed = false
-    }
-    timeline.push(row)
-  }
-  // ID breaks ties reproducibly without suggesting a causal order.
-  timeline.sort_by((a, b) => {
-    let cmp = a.aligned_time_s.compare(b.aligned_time_s)
-    if cmp == 0 {
-      a.id.compare(b.id)
-    } else {
-      cmp
-    }
-  })
-  if passed {
-    { ..result, events: timeline[:], status: Passed, reason: "within_budget", }
-  } else {
-    { ..result, events: timeline[:], reason: "uncertainty_exceeds_budget", }
-  }
+  (result, Some({ units: u, rows: graph.times, bands, }))
 }

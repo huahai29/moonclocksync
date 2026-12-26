@@ -76,11 +76,17 @@ fn interpolate_band(
   bands : Array[OffsetBand?],
   t : Double,
   u : ClockUnits,
+  shift : Int32,
 ) -> OffsetBand {
   let at = u.micros(t)
   fn project(index : Int32) -> OffsetBand {
     let (x, i) = rows[index]
-    let band = bands[i].unwrap()
+    let original = bands[i].unwrap()
+    let band = if shift == 0 {
+      original
+    } else {
+      { lower: original.lower << shift, upper: original.upper << shift, }
+    }
     let delta = at - u.micros(x)
     let radius = u.spread(t, x)
     { lower: band.lower + delta - radius, upper: band.upper + delta + radius, }

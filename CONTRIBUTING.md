@@ -47,3 +47,5 @@ node tests/consistency.check.mjs artifacts/consistency
 - 不要手工编辑 `version.mbt` 或 `*.mbti`；请使用 `node scripts/version.mjs --write` 和 `moon info` 生成。
 - 涉及算法行为、边界阈值或 JSON 字段变更时，请同步更新 `docs/接口契约.md`、`tests/oracle.py` 和对应单元测试。
 - 核心库代码不得引入平台相关或第三方运行时依赖，确保在 `js`、`wasm-gc`、`wasm`、`native` 四个后端均可独立测试。
+
+完整规模与跨版本性能对照见[0.14.0 验收](docs/0.14.0验收.md)。[三设备回放](docs/三设备回放.md)需要额外下载原始读数，常规离线测试不访问网络。

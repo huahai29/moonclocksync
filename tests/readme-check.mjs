@@ -89,6 +89,10 @@ function checkQuickStartCommands() {
     assert.match(runCli(...joint, '--html'), /多设备联合校准/);
     const sync = JSON.parse(runCli(...joint, join(work, 'joint.csv'), '--receipt'));
     assert.equal(sync.events[2].worst_error_ms, 0.55);
+    const compact = JSON.parse(runCli(...joint, '--summary'));
+    assert.equal(compact.aligned_count, 4);
+    assert.equal(compact.worst_event.id, 'frame');
+    assert.equal(compact.events, undefined);
     joint[2] = 'examples/sync-faults.csv';
     assert.match(runExpecting(4, ...joint, '--html'), /冲突回路/);
     const network = ['network', 'examples/network-marks.csv', 'examples/network-queries.csv',
@@ -184,4 +188,4 @@ for (const file of markdownFiles) {
 }
 const optionCount = checkOptionsDocumented();
 checkQuickStartCommands();
-console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 24 CLI flows.`);
+console.log(`README/docs checks passed: ${markdownFiles.length} docs, ${totalLinks} local links, ${optionCount} options, 25 CLI flows.`);

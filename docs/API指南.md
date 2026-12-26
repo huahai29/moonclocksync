@@ -46,6 +46,17 @@ fn convert(
 
 使用 `ClockMark` 描述各设备看到的同步脉冲。每个 `DelayQuery` 给出起止读数和允许区间。调用 `bound_delays(marks[:], queries[:], 50, anchor_error_ms=0.05)`，或将两份 CSV 传给 `bound_delays_csv`。先看 `NetworkReport.status` 与 `reason`。存在矛盾时检查 `conflict_cycle`，其他情况可逐项读取 `delays`。`lower_path`、`upper_path` 均索引同一份 `nodes`。
 
+**0.14.0 推荐入口**。先用带名称和单位的参数创建策略。对多次采集可复用同一策略，每次调用重新拟合本批标记。
+
+```moonbit
+let policy = @clock.SyncPolicy::new(
+  "PLC", max_rate_ppm=50, max_error_ms=1, anchor_error_ms=0.05,
+)
+let result = policy.align(marks, events)
+```
+
+这里的 `marks` 和 `events` 分别为 `ClockMark` 和 `ClockEvent` 数组。在能抛出 `ClockError` 的函数内调用。若数据来自 CSV，可将最后一行换成 `policy.align_chunks(marks_csv, next)`。回调 `next` 每次返回 `Some(一块文本)`，结束时返回 `None`，读取失败时抛出 `ClockError`。导出前检查 `status`，仅成功时消费 `result.timeline_chunks()`。详见[大批量校准](联合校准.md#大批量校准)。
+
 从 0.13.0 起，使用 `sync_clocks(marks, events, reference, max_rate_ppm, max_error_ms, anchor_error_ms=...)` 将 `ClockMark` 与 `ClockEvent` 直接送入[联合校准](联合校准.md)。CSV 字符串入口为 `sync_clocks_csv`。`JointReport.events` 是只读视图。先检查整批 `status`，仅 `Passed` 时可消费 `report.timeline_chunks()`。参见[可运行示例](../examples/sync/main.mbt)。
 
 [内存构造示例](../examples/network/main.mbt)演示两组脉冲如何连接三台设备。接口需要 0.12.0 或更新版本。详细输入上限、单位和可行性假设见[跨设备延迟](跨设备延迟.md)。

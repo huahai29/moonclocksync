@@ -75,16 +75,21 @@ jobs:
           node tests/consistency.mjs
       - name: Performance smoke tests
         run: node scripts/benchmark.mjs --quick
-      - name: Fetch the published 0.11.0 baseline
+      - name: Million-event CLI and overflow rejection
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          MCS_FULL_SCALE: '1'
+        run: python scripts/test_cli.py CliTest.test_summary_scale_and_receipt
+      - name: Fetch the published 0.13.0 baseline
         if: github.event_name == 'workflow_dispatch'
         uses: actions/checkout@v4
         with:
-          ref: fca72261b83fb3f2521ca003823ebe7125a57440
-          path: _build/bench-0.11.0
+          ref: 8b10cfc7e279844ee22a6e255a0c6df1b322159d
+          path: _build/bench-0.13.0
           persist-credentials: false
       - name: Compare full benchmarks on the same runner
         if: github.event_name == 'workflow_dispatch'
-        run: node scripts/benchmark.mjs --against _build/bench-0.11.0
+        run: node scripts/benchmark.mjs --against _build/bench-0.13.0
       - name: Upload validation artifacts
         if: always()
         uses: actions/upload-artifact@v4
