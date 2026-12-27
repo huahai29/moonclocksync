@@ -1,27 +1,51 @@
 ///|
 // A stale directory is never proof of an abandoned delivery. The marker
-// contains no directory, user name, command line, input path or timestamp.
+// contains no directory path, user name, command line, input path or timestamp.
 // Even on POSIX restrict the hint to an unambiguous portable basename.
-fn owner_record(pid : Int32, name : String, identity : String) -> String {
+fn owner_record(
+  pid : Int32,
+  name : String,
+  identity : String,
+  folder : String,
+  kind : String,
+) -> String {
   guard pid > 0 &&
+    !identity.has_suffix(":0") &&
+    !folder.has_suffix(":0") &&
     name.length() <= 255 &&
     windows_component(name) &&
     !name.iter().any(c => c is ('\u{7F}' | '\u{2028}' | '\u{2029}')) else {
     return ""
   }
-  "moonclocksync.stage.v1\n\{pid}\n\{identity}\n\{name}\n"
+  match kind {
+    // Only for checking old records. v1 did not encode the target type.
+    "" => "moonclocksync.stage.v1\n\{pid}\n\{identity}\n\{name}\n"
+    "file" | "directory" =>
+      "moonclocksync.stage.v2\n\{pid}\n\{identity}\n\{folder}\n\{kind}\n\{name}\n"
+    _ => ""
+  }
 }
 
 ///|
 // Only accept our exact format. In particular, the claimed staged-file
 // identity must match today's regular file before inspecting any sibling.
 // The record is unsigned, so this does not authenticate the writer.
-fn parse_owner(text : String, identity : String) -> (Int32, String)? {
-  guard text.split("\n").collect() is [_, id, _, name, ""] else { return None }
+fn parse_owner(
+  text : String,
+  identity : String,
+  folder : String,
+) -> (Int32, String, String)? {
+  let (id, kind, name) = match text.split("\n").collect() {
+    [_, id, _, name, ""] => (id, "", name)
+    [_, id, _, _, kind, name, ""] => (id, kind.to_owned(), name)
+    _ => return None
+  }
   let pid = @string.parse_int(id, radix=10) catch { _ => return None }
   let target = name.to_owned()
-  guard text == owner_record(pid, target, identity) else { return None }
-  Some((pid, target))
+  guard text == owner_record(pid, target, identity, folder, kind) else {
+    return None
+  }
+  Some((pid, target, kind))
 }
 
 ///|
@@ -42,19 +66,19 @@ extern "js" fn process_presence(pid : Int32) -> String =
 extern "js" fn inspect_owner(
   directory : CheckedDirectory,
   child : String,
-  select_target : (String, String) -> String,
+  select_target : (String, String, String) -> String,
 ) -> String =
   #| (directory, child, selectTarget) => {
   #|   const fs = process.getBuiltinModule('node:fs');
   #|   const p = process.getBuiltinModule('node:path');
   #|   const stat = name => fs.lstatSync(name, {bigint:true, throwIfNoEntry:false});
   #|   const info = fd => fs.fstatSync(fd, {bigint:true});
-  #|   const same = (a,b) => a && b && a.dev === b.dev && a.ino === b.ino;
+  #|   const {same} = directory;
   #|   const stable = (a,b) => same(a,b) && a.size === b.size &&
   #|     a.ctimeNs === b.ctimeNs && a.mtimeNs === b.mtimeNs;
   #|   const c = fs.constants;
   #|   const flags = c.O_RDONLY | (c.O_NOFOLLOW ?? 0) | (c.O_NONBLOCK ?? 0);
-  #|   const inspect = (base, payloadDir, unchanged) => {
+  #|   const inspect = (base, payloadDir, folder, unchanged) => {
   #|     const marker = p.join(payloadDir,'owner');
   #|     const source = p.join(payloadDir,'timeline.csv');
   #|     const m = stat(marker);
@@ -74,13 +98,15 @@ extern "js" fn inspect_owner(
   #|         n += read;
   #|       }
   #|       const raw = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(data);
-  #|       const name = selectTarget(raw,staged.dev + ':' + staged.ino);
+  #|       const id = st => st.dev + ':' + st.ino;
+  #|       const name = selectTarget(raw,id(staged),id(folder));
   #|       if (!name || name !== p.basename(name) || p.isAbsolute(name)) return 'unverified';
   #|       const sibling = p.join(base,name);
   #|       const target = stat(sibling);
   #|       const state = !target ? 'missing' :
-  #|         !target.isFile() || !target.ino ? 'unknown' :
-  #|         same(staged,target) ? 'same_file' : 'different_file';
+  #|         target.isFile() ? (same(staged,target) ? 'same_file' : 'different_file') :
+  #|         target.isDirectory() ? (same(folder,target) ? 'same_directory' : 'different_directory') :
+  #|         'unknown';
   #|       unchanged();
   #|       if (!stable(m,info(fd)) || !stable(m,stat(marker)) ||
   #|           !same(staged,stat(source))) return 'unverified';
@@ -106,7 +132,7 @@ extern "js" fn inspect_owner(
   #|         const proc = '/proc/self/fd/' + handle;
   #|         const dir = process.platform === 'linux' && fs.existsSync(proc) ? proc : path;
   #|         unchanged();
-  #|         const result = inspect(base,dir,unchanged);
+  #|         const result = inspect(base,dir,folder,unchanged);
   #|         unchanged();
   #|         return result;
   #|       } finally { if (handle !== null) fs.closeSync(handle); }
@@ -117,22 +143,34 @@ extern "js" fn inspect_owner(
 ///|
 fn staging_detail(directory : CheckedDirectory, child : String) -> Json {
   let mut owner = None
-  let status = inspect_owner(directory, child, (text, identity) => {
-    owner = parse_owner(text, identity)
+  let status = inspect_owner(directory, child, (text, identity, folder) => {
+    owner = parse_owner(text, identity, folder)
     match owner {
-      Some((_, name)) => name
+      Some((_, name, _)) => name
       None => ""
     }
   })
   if status.strip_prefix("observed:") is Some(relation) &&
-    owner is Some((pid, target)) {
-    {
+    owner is Some((pid, target, kind)) {
+    // v1 compared files only. Never infer the intended type from whatever
+    // happens to occupy the target name during inspection.
+    let state = match relation.to_owned() {
+      "same_directory" | "different_directory" if kind != "directory" =>
+        "unknown"
+      "same_file" | "different_file" if kind == "directory" => "unknown"
+      value => value
+    }
+    let fields : Map[String, Json] = {
       "state": "observed",
       "pid": Json(pid),
       "process_state": Json(process_presence(pid)),
       "target": Json(target),
-      "target_state": Json(relation.to_owned()),
+      "target_state": Json(state),
     }
+    if !kind.is_empty() {
+      fields.set("target_kind", Json(kind))
+    }
+    Json(fields)
   } else {
     { "state": Json(status) }
   }

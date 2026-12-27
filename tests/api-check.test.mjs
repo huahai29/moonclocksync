@@ -32,6 +32,19 @@ test('allow independent declarations, order, comments, line wrapping and harmles
   assert.deepEqual(result, { checked: 7, added: ['fn inspect', 'type Result'], issues: [] });
 });
 
+test('struct private fields affect exhaustive patterns, ordinary comments do not', () => {
+  const hidden = sample.replace('time_s : Double', '// private fields\n  time_s : Double');
+  for (const [before, after] of [[sample, hidden], [hidden, sample]]) {
+    const { issues } = compareApi(before, after);
+    assert.equal(issues.length, 1);
+    assert.match(issues[0], /changed type Event private fields/);
+  }
+  const reordered = sample.replace('Array[State]?', 'Array[State]?\r\n  // private fields  \r\n');
+  assert.deepEqual(compareApi(hidden, reordered).issues, []);
+  const ordinary = sample.replace('time_s : Double', '// private fields are documented here\n  time_s : Double');
+  assert.deepEqual(compareApi(sample, ordinary).issues, []);
+});
+
 test('report named signatures, fields, payloads, visibility, derivations and implementations', () => {
   const edits = [
     ['"org/clock"', '"org/other"', 'changed package'],
@@ -70,35 +83,56 @@ test('unknown, duplicate and incomplete declarations cannot pass silently', () =
     'pub fn new() -> Double!', 'pub fn new() -> Map[]', 'pub fn new(Double) ->',
     'pub fn Event::new(Double) -> Self', 'pub enum New { A A }', 'pub struct More { x : X x : Y }',
     'pub(all) enum New { ??? }', '#derive(Eq)', 'pub struct More { malformed }',
+    'pub struct More { // private fields\n // private fields\n}',
+    'pub enum New { A\n // private fields\n}',
   ]) {
     assert.throws(() => compareApi(sample, sample + '\n' + suffix), Error, suffix);
   }
   assert.throws(() => compareApi('package "org/clock"', sample), /empty public interface/);
 });
 
-test('pin the published interface including in a clean checkout without Git history', t => {
+test('pin both published interfaces in a clean checkout without Git history', t => {
   const root = mkdtempSync(join(tmpdir(), 'mcs-api-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'tests/api'), { recursive: true });
-  const path = 'tests/api/0.15.0.mbti.txt';
-  const pinned = join(root, path);
+  const previous = join(root, 'tests/api/0.15.0.mbti.txt');
+  const latest = join(root, 'tests/api/0.16.0.mbti.txt');
   const current = join(root, 'pkg.generated.mbti');
-  const text = readFileSync(new URL('../' + path, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const load = version => readFileSync(new URL('./api/' + version + '.mbti.txt', import.meta.url),
+    'utf8').replaceAll('\r\n', '\n');
+  const older = load('0.15.0');
+  const text = load('0.16.0');
   assert.throws(() => checkFiles(root), /0\.15\.0\.mbti/);
-  writeFileSync(pinned, text.replaceAll('\n', '\r\n'));
+  writeFileSync(previous, older.replaceAll('\n', '\r\n'));
+  assert.throws(() => checkFiles(root), /0\.16\.0\.mbti/);
+  writeFileSync(latest, text.replaceAll('\n', '\r\n'));
   assert.throws(() => checkFiles(root), /pkg\.generated\.mbti/);
   writeFileSync(current, text);
-  assert.equal(checkFiles(root).checked, 172);
+  assert.deepEqual(checkFiles(root), [
+    { baseline: '0.15.0', checked: 172, added: ['fn align_logs', 'type LogAlignment'], issues: [] },
+    { baseline: '0.16.0', checked: 174, added: [], issues: [] },
+  ]);
 
   mkdirSync(join(root, 'scripts'));
   const command = join(root, 'scripts/check-api.mjs');
   copyFileSync(new URL('../scripts/check-api.mjs', import.meta.url), command);
   const run = () => spawnSync(process.execPath, [command], { cwd: root, encoding: 'utf8' });
   assert.equal(run().status, 0);
+  // A rollback to 0.15.0 passes the first gate, but breaks 0.16.0 callers.
+  writeFileSync(current, older);
+  const rollback = run();
+  assert.equal(rollback.status, 1);
+  assert.match(rollback.stderr, /0\.16\.0/);
+  assert.match(rollback.stderr, /removed fn align_logs/);
+  assert.match(rollback.stderr, /removed type LogAlignment/);
   writeFileSync(current, text.replace('max_error_ms~ : Double', 'max_error_ms~ : String'));
   const result = run();
   assert.equal(result.status, 1);
   assert.match(result.stderr, /changed fn SyncPolicy::new/);
-  writeFileSync(pinned, text + '\n');
-  assert.throws(() => checkFiles(root), /modified API baseline/);
+  writeFileSync(current, text);
+  writeFileSync(latest, text + '\n');
+  assert.throws(() => checkFiles(root), /modified API baseline 0\.16\.0/);
+  writeFileSync(latest, text);
+  writeFileSync(previous, older + '\n');
+  assert.throws(() => checkFiles(root), /modified API baseline 0\.15\.0/);
 });

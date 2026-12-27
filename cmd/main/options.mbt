@@ -2,6 +2,7 @@
 priv enum DeliveryState {
   NoTimeline
   FilePublished
+  CheckedBundle(CheckedDirectory)
   StagedBundle(Stage)
 }
 

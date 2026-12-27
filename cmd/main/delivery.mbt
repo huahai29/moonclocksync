@@ -93,20 +93,23 @@ fn publish_csv(
   options : CommandOptions,
   report : Json,
 ) -> Json raise @clock.ClockError {
-  let directory = check_directory(output, true, windows_component)
   if options.bundle_out is Some(_) {
+    guard options.delivery is CheckedBundle(directory) else {
+      raise @clock.InvalidInput(output, "Missing bundle preflight")
+    }
     guard report is Object(fields) else {
       raise @clock.InvalidInput(
         output, "Expected a JSON object for bundle delivery",
       )
     }
-    let stage = begin_stage(directory, true)
+    let stage = begin_stage(directory, true, bundle=true)
     errdefer stage.discard()
     stage.prepare(output, chunks)
     fields.set("receipt", bundle_receipt(stage))
     options.delivery = StagedBundle(stage)
     return report
   }
+  let directory = check_directory(output, true, windows_component)
   let stage = begin_stage(directory, options.receipt)
   let (strategy, dir_sync, cleaned) = stage.commit(
     output,

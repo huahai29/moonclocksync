@@ -97,6 +97,7 @@ function fault(target, body, code = 2) {
       beforeMove(); const r = renameSync(...args); afterMove(); return r;
     };
     cp.spawnSync = (...args) => {
+      if (args[1].includes('--version')) return spawnSync(...args);
       beforeMove(); const r = spawnSync(...args); afterMove(); return r;
     };
   ` + body);
@@ -144,6 +145,17 @@ function failures(baseline) {
         }
       };`, /checksum mismatch|bundle file changed/],
     ['no-rename', "beforeMove = () => { throw Error('rename refused'); };", /rename refused/],
+    ['unsupported-platform', `
+      Object.defineProperty(process,'platform',{value:'darwin'});
+      fs.mkdtempSync = () => process.exit(90);
+    `, /unavailable on this platform/],
+    ['oversized-report', `
+      const byteLength = Buffer.byteLength;
+      Buffer.byteLength = (s,...a) =>
+        typeof s === 'string' && s.includes('directory_rename') ? 64 * 1024 * 1024 : byteLength(s,...a);
+      const open = fs.openSync;
+      fs.openSync = (p,...a) => path.basename(p) === report ? process.exit(90) : open(p,...a);
+    `, /exceeds 64 MiB/],
   ]) {
     assert.match(fault(name, hook), message);
     none(name);
@@ -152,6 +164,22 @@ function failures(baseline) {
     writeSync(fd,b,o,handles.has(fd) ? Math.min(n,7) : n,...a);`, 0);
   verify('partial-writes', baseline);
 
+  // Reopening by string after rendering would silently switch to another
+  // writer's parent. Keep the preflight identity until the first stage.
+  mkdirSync(file('original-parent'));
+  assert.match(fault('original-parent/out', `
+    const openInput = fs.openSync;
+    fs.openSync = (p,...a) => {
+      if (path.basename(p) === 'reference.csv') {
+        const parent = path.dirname(target);
+        renameSync(parent,parent+'-moved');
+        fs.mkdirSync(parent);
+      }
+      return openInput(p,...a);
+    };`), /directory replaced/);
+  for (const parent of ['original-parent', 'original-parent-moved'])
+    assert.deepEqual(readdirSync(file(parent)), []);
+
   // Force the exact race after the last existence check, even with an
   // empty destination that a normal POSIX rename would replace.
   fault('raced-dir', 'beforeMove = () => fs.mkdirSync(target);');
@@ -159,6 +187,20 @@ function failures(baseline) {
   fault('raced-file', "beforeMove = () => fs.writeFileSync(target,'existing');");
   assert.equal(readFileSync(file('raced-file'), 'utf8'), 'existing');
   if (process.platform === 'linux') {
+    assert.match(fault('old-mv', `
+      cp.spawnSync = () => ({status:1,stderr:'invalid option --no-copy'});
+      fs.mkdtempSync = () => process.exit(90);
+    `), /--no-copy/);
+    none('old-mv');
+    for (const code of ['EINVAL','ENOTSUP','EOPNOTSUPP','ENOSYS']) {
+      const target = 'unsupported-' + code;
+      fault(target, `
+        fs.fsyncSync = fd => {
+          if (fs.fstatSync(fd).isDirectory()) throw Object.assign(Error('unsupported'),{code:'${code}'});
+          return fsyncSync(fd);
+        };`, 0);
+      verify(target, baseline);
+    }
     assert.match(fault('sync-parent', `
       let moved = false;
       afterMove = () => { moved = true; };
@@ -167,10 +209,24 @@ function failures(baseline) {
     verify('sync-parent', baseline);
     assert.match(fault('sync-stage', `
       fs.fsyncSync = fd => {
-        if (fs.fstatSync(fd).isDirectory()) throw Error('stage sync failed');
+        if (fs.fstatSync(fd).isDirectory()) throw Object.assign(Error('stage sync failed'),{code:'EIO'});
         return fsyncSync(fd);
       };`), /stage sync failed/);
     none('sync-stage');
+  } else if (process.platform === 'win32') {
+    assert.match(fault('no-powershell', `
+      process.env.SystemRoot = 'relative';
+      fs.mkdtempSync = () => process.exit(90);
+    `), /SystemRoot/);
+    none('no-powershell');
+    // The real Directory.Move failure must survive the child process.
+    assert.match(fault('diagnostic', `
+      cp.spawnSync = (exe,args,o) => {
+        o.env.MCS_TO = path.join(target,'missing','invalid');
+        return spawnSync(exe,args,o);
+      };
+    `), /DirectoryNotFoundException|IOException/);
+    none('diagnostic');
   }
   // If another process reuses the private name immediately after commit,
   // it cannot take ownership of the publication or be removed on cleanup.
@@ -250,6 +306,17 @@ try {
   writeFileSync(file('bad.csv'), 'invalid\n');
   symlinkSync(file('empty'), file('alias'), process.platform === 'win32' ? 'junction' : 'dir');
   const before = readdirSync(dir).sort();
+  // Invalid outputs override a strict rejection even when no CSV would be written.
+  for (const name of ['empty', 'existing', 'missing/new', 'alias/new', 'new/', '.moonclocksync-x/.',
+    ...(process.platform === 'win32' ? ['CON'] : [])]) {
+    cli([...align, ...strict, ...bundle(name)], 2);
+  }
+  cli([...align, ...strict, '--evidence', example('check-reference.csv'), example('check-device.csv'),
+    ...bundle('empty')], 2);
+  const collision = spawnSync(process.execPath,
+    [main, 'align', 'missing.csv', 'missing.csv', ...bundle('existing')], opts);
+  assert.equal(collision.status, 2);
+  assert.match(collision.stderr, /^existing: EEXIST/);
   const output = bundle('new');
   for (const args of [
     [...align, '--bundle-out'], [...align, ...bundle('')], [...align, ...bundle('--receipt')],

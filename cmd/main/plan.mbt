@@ -14,6 +14,14 @@ fn parse_plan(
   let mut output = None
   let mut portable = false
   let mut i = 0
+  fn take(flag : String) -> String raise @clock.ClockError {
+    guard i < args.length() else {
+      raise @clock.InvalidInput(flag, "Missing option value")
+    }
+    let value = args[i]
+    i += 1
+    value
+  }
   while i < args.length() {
     let key = args[i]
     i += 1
@@ -21,23 +29,19 @@ fn parse_plan(
       duration = Some(parse_number(key, "duration_s"))
       continue
     }
-    if key == "--portable-output" && !portable {
-      portable = true
-      continue
-    }
-    guard !seen.contains(key) && i < args.length() else {
-      raise @clock.InvalidInput(key, "Duplicate option or missing option value")
+    guard !seen.contains(key) else {
+      raise @clock.InvalidInput(key, "Duplicate or conflicting option")
     }
     seen.set(key, true)
-    let raw = args[i]
-    i += 1
     match key {
-      "--report-out" => output = Some(report_file(raw))
-      "--max-rate-ppm" => rate = Some(parse_number(raw, key))
-      "--max-error-ms" => limit = Some(parse_number(raw, key))
-      "--anchor-error-ms" => jitter = parse_number(raw, key)
-      "--model-margin-ms" => margin = parse_number(raw, key)
+      "--portable-output" => portable = true
+      "--report-out" => output = Some(report_file(take(key)))
+      "--max-rate-ppm" => rate = Some(parse_number(take(key), key))
+      "--max-error-ms" => limit = Some(parse_number(take(key), key))
+      "--anchor-error-ms" => jitter = parse_number(take(key), key)
+      "--model-margin-ms" => margin = parse_number(take(key), key)
       "--max-consecutive-losses" | "--min-shared" | "--markers" => {
+        let raw = take(key)
         guard !raw.is_empty() && raw.iter().all(c => c >= '0' && c <= '9') else {
           raise @clock.InvalidInput(key, "Expected decimal digits")
         }

@@ -13,10 +13,11 @@ moon run --target js cmd/main -- verify-receipt run-01/report.json run-01/timeli
 
 第一条命令成功时标准输出为空。接收端只读最终目录 `run-01`。里面恰有两个文件，`timeline.csv` 和内嵌 CSV 回执的 `report.json`。第二条命令的 `passed` 只表示字节与回执相符。校准是否通过需查看第一条命令的验收结果。未要求精度验收的调用不会自动变成严格模式。
 
+- 计算前先检查平台和目标。路径无效或已存在时退出 2，即使本批数据随后可能因精度问题受阻。预检不创建目录，也不为本次运行锁定目标。正式提交仍拒绝覆盖。
 - 目标须为尚不存在的目录名，父目录须已存在且由调用方控制。路径末尾不要加分隔符。拒绝同名文件、空目录、非空目录、符号链接和暂存保留前缀 `.moonclocksync-`。已存在的交付应保留，下一批请换新目录。
 - 此模式自动启用回执，允许显式写 `--receipt`。不可再给位置 CSV、`--report-out`、`--portable-output` 或 `--html`。报告超过 64 MiB 时拒绝交付，以保证能由 `verify-receipt` 读取。大批量联合校准可用 `sync --summary`。
 - Windows 通过系统 Windows PowerShell 调用 `System.IO.Directory.Move`。目录路径以环境变量传递，不拼进命令代码。Linux 需要 `/proc/self/fd` 及支持 `--no-copy` 的 GNU `/usr/bin/mv`，使用已固定的父目录描述符和禁止覆盖选项。两端都在同一父目录下重命名。缺少支持时拒绝提交，不会退回逐个文件复制。其他平台可继续使用原有单文件输出。
-- 该保证适用于支持原子目录重命名的本地文件系统。共享盘、同步盘、外部进程恶意修改文件以及断电后的持久性不在保证范围内。Windows 无法在此接口同步父目录。
+- 该保证适用于支持原子目录重命名的本地文件系统。共享盘、同步盘、外部进程恶意修改文件以及断电后的持久性不在保证范围内。Windows 无法在此接口同步父目录。Linux 上如果文件系统明确不支持同步目录，仍可继续。真实的目录 I/O 错误及文件内容同步失败会报错。
 
 ### 中断与恢复
 
@@ -40,6 +41,8 @@ MoonBit 按既有规则完成计算和验收。允许交付时，在同级私有
 moon run --target js cmd/main -- demo --html --report-out demo.html
 moon run --target js cmd/main -- verify examples/reference.csv examples/device.csv --report-out validation.json
 ```
+
+程序在生成报告前检查目标是否可用。CSV 路径出错时，诊断会指明 CSV 路径。如果文件系统不提供可用的身份标识（例如 inode 为零），无法确认身份的写入会被拒绝。
 
 报告使用与 CSV 相同的目录检查、短写循环、文件同步和独占发布。报告还会在暂存后读回核对摘要。默认要求硬链接，显式传入 `--portable-output` 后才允许独占复制。同一命令写两份文件时该选项同时作用于两份文件。
 

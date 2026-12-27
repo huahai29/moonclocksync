@@ -1,14 +1,36 @@
 """Build the actual distribution and consume it offline from a fresh module."""
 import json
+import posixpath
 from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
 import tempfile
+from urllib.parse import unquote, urlsplit
 from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def check_document_links(package, names):
+    """Resolve local Markdown paths against the ZIP, not the source checkout."""
+    files = set(names)
+    folders = {parent.as_posix() for name in files for parent in PurePosixPath(name).parents}
+    checked = 0
+    for name in sorted(files):
+        if not name.endswith(".md"):
+            continue
+        markdown = package.read(name).decode("utf8")
+        for target in re.findall(r"\]\(([^)]+)\)", markdown):
+            link = urlsplit(target.strip())
+            if link.scheme or link.netloc or not link.path:
+                continue
+            path = posixpath.normpath(posixpath.join(posixpath.dirname(name), unquote(link.path)))
+            if path not in files and path not in folders:
+                raise ValueError(f"Broken package link in {name}: {target}")
+            checked += 1
+    print(f"Verified {checked} local Markdown links in the package")
 
 
 def main():
@@ -45,6 +67,7 @@ def main():
                     "cmd/main/help.mbt", "cmd/main/help_commands.mbt", "cmd/main/report_output.mbt",
                     "cmd/main/bundle.mbt", "cmd/main/bundle_fs.mbt",
                     "cmd/main/staging_inspect.mbt", "cmd/main/staging_owner.mbt"} <= set(names)
+            check_document_links(package, names)
             package.extractall(library)
         consumer.mkdir()
         (workspace / "moon.work").write_text('members = ["library", "consumer"]\n', encoding="utf8")

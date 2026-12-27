@@ -47,7 +47,8 @@ extern "js" fn check_directory(
   #|   const fs = process.getBuiltinModule('node:fs');
   #|   const p = process.getBuiltinModule('node:path');
   #|   const stat = name => fs.lstatSync(name, {bigint:true});
-  #|   const same = (a,b) => a.dev === b.dev && a.ino === b.ino;
+  #|   // A zero inode is an unavailable identity, never evidence of ownership.
+  #|   const same = (a,b) => !!a?.ino && !!b?.ino && a.dev === b.dev && a.ino === b.ino;
   #|   const windows = process.platform === 'win32';
   #|   const split = windows ? /[\\/]+/ : /\/+/;
   #|   try {
@@ -69,11 +70,13 @@ extern "js" fn check_directory(
   #|       if (windows && part !== '..' && !validName(part)) throw Error('invalid directory name');
   #|       cursor = p.join(cursor, part);
   #|       const step = stat(cursor);
+  #|       if (!step.ino) throw Error('unreliable directory identity');
   #|       if (!step.isDirectory() || step.isSymbolicLink())
   #|         throw Error('directory must not traverse symbolic links');
   #|       parents.push([cursor, step]);
   #|     }
   #|     const original = stat(parent);
+  #|     if (!original.ino) throw Error('unreliable directory identity');
   #|     const actual = fs.realpathSync.native(raw);
   #|     // An 8.3 alias expands one component, never a drive or a whole prefix.
   #|     // Check identity at each expansion. A tilde alone proves nothing.
@@ -116,13 +119,20 @@ extern "js" fn check_directory(
   #|         return {base,fd};
   #|       } catch (e) { fs.closeSync(fd); throw e; }
   #|     };
-  #|     return {name, original, openParent, checkParent};
+  #|     return {name, original, openParent, checkParent, same};
   #|   } catch(e) { return {error:e.message || e.code || 'I/O failure'}; }
   #| }
 
 ///|
-fn begin_stage(directory : CheckedDirectory, digest : Bool) -> Stage {
-  open_stage(directory, digest, owner_record)
+fn begin_stage(
+  directory : CheckedDirectory,
+  digest : Bool,
+  bundle~ : Bool = false,
+) -> Stage {
+  let kind = if bundle { "directory" } else { "file" }
+  open_stage(directory, digest, (pid, name, identity, folder) => {
+    owner_record(pid, name, identity, folder, kind)
+  })
 }
 
 ///|
@@ -130,18 +140,26 @@ fn begin_stage(directory : CheckedDirectory, digest : Bool) -> Stage {
 extern "js" fn open_stage(
   directory : CheckedDirectory,
   digest : Bool,
-  format_note : (Int32, String, String) -> String,
+  format_note : (Int32, String, String, String) -> String,
 ) -> Stage =
   #| (directory, digest, formatNote) => {
   #|   const fs = process.getBuiltinModule('node:fs');
   #|   const p = process.getBuiltinModule('node:path');
-  #|   const s = { fs, size:0, directory:null };
+  #|   const {same} = directory;
+  #|   const s = { fs, size:0, directory:null, same };
   #|   const stat = name => fs.lstatSync(name, {bigint:true});
   #|   const fdstat = fd => fs.fstatSync(fd, {bigint:true});
-  #|   const same = (a,b) => a.dev === b.dev && a.ino === b.ino;
   #|   s.checkFile = (name,identity) => {
   #|     const current = stat(name);
+  #|     if (!current.ino || !identity.ino) throw Error('unreliable output file identity');
   #|     if (!current.isFile() || !same(current,identity)) throw Error('output file replaced');
+  #|   };
+  #|   s.syncDirectory = fd => {
+  #|     try { fs.fsyncSync(fd); return 'synced'; }
+  #|     catch(e) {
+  #|       if (['EINVAL','ENOTSUP','EOPNOTSUPP','ENOSYS'].includes(e.code)) return 'unsupported';
+  #|       return 'directory sync failed: ' + (e.message || e.code || 'I/O failure');
+  #|     }
   #|   };
   #|   s.writeAll = (fd,data) => {
   #|     for (let offset = 0; offset < data.length;) {
@@ -180,10 +198,12 @@ extern "js" fn open_stage(
   #|       file.source = p.join(s.folder,name);
   #|       file.fd = fs.openSync(file.source,'wx+',0o600);
   #|       file.identity = fdstat(file.fd);
+  #|       if (!file.identity.ino) throw Error('unreliable output file identity');
   #|       file.verify = () => {
   #|         s.checkFolder();
   #|         s.checkFile(file.source,file.identity);
   #|         const current = fdstat(file.fd);
+  #|         if (!same(current,file.identity)) throw Error('output file replaced');
   #|         if (current.size !== BigInt(file.size) || current.nlink !== 1n)
   #|           throw Error('staged file size or link count changed');
   #|       };
@@ -213,18 +233,21 @@ extern "js" fn open_stage(
   #|     s.checkFolder = () => {
   #|       s.checkParent();
   #|       const dir = stat(s.folder);
+  #|       if (!dir.ino || !folderStat.ino) throw Error('unreliable staging directory identity');
   #|       if (!dir.isDirectory() || !same(dir,folderStat)) throw Error('staging directory replaced');
   #|     };
   #|     s.openPayload(s, 'timeline.csv');
   #|     // A bounded diagnostic hint only. This is not part of the output
   #|     // data, checksum or durability guarantee. Keep its handle until
   #|     // cleanup so a replaced path cannot reuse the held file identity.
-  #|     const note = formatNote(process.pid, name, s.identity.dev + ':' + s.identity.ino);
+  #|     const id = st => st.dev + ':' + st.ino;
+  #|     const note = formatNote(process.pid, name, id(s.identity), id(s.folderStat));
   #|     if (note) {
   #|       s.checkFolder();
   #|       s.note = p.join(s.folder,'owner');
   #|       s.noteFd = fs.openSync(s.note,'wx',0o600);
   #|       s.noteIdentity = fdstat(s.noteFd);
+  #|       if (!s.noteIdentity.ino) throw Error('unreliable owner identity');
   #|       s.writeAll(s.noteFd,Buffer.from(note,'utf8'));
   #|     }
   #|   } catch(e) { s.error = (e.message || e.code || 'I/O failure'); }
@@ -287,6 +310,7 @@ extern "js" fn Stage::exclusive_copy(self : Stage) -> String =
   #|     try {
   #|       const buffer = Buffer.allocUnsafe(65536);
   #|       const identity = fs.fstatSync(fd,{bigint:true});
+  #|       if (!identity.ino) throw Error('unreliable destination identity');
   #|       for(let pos = 0; pos < s.size;) {
   #|         const n = fs.readSync(s.fd,buffer,0,Math.min(buffer.length,s.size-pos),pos);
   #|         if (!(n > 0)) throw Error('incomplete staged file');
@@ -330,10 +354,8 @@ extern "js" fn Stage::sync_parent(self : Stage) -> String =
   #|   if (s.directory === null) return 'unsupported';
   #|   try {
   #|     s.checkParent();
-  #|     s.fs.fsyncSync(s.directory);
-  #|     return 'synced';
+  #|     return s.syncDirectory(s.directory);
   #|   } catch(e) {
-  #|     if (['EINVAL','ENOTSUP','EOPNOTSUPP','ENOSYS'].includes(e.code)) return 'unsupported';
   #|     return 'directory sync failed: ' + (e.message || e.code || 'I/O failure');
   #|   }
   #| }

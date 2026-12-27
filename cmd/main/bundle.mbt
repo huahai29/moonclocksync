@@ -1,6 +1,12 @@
 ///|
-extern "js" fn bundle_basename(dir : String) -> String =
-  #| dir => process.getBuiltinModule('node:path').basename(dir)
+extern "js" fn utf8_byte_count(text : String) -> Int32 =
+  #| text => Buffer.byteLength(text,'utf8')
+
+///|
+// Reserve one byte for the trailing LF emitted by report_chunks.
+fn bundle_report_fits(text : String, limit : Int32) -> Bool {
+  utf8_byte_count(text) < limit
+}
 
 ///|
 // A receipt embedded in the directory must be complete before the rename.
@@ -21,21 +27,27 @@ fn deliver_bundle(
   command : String,
   options : CommandOptions,
 ) -> Unit raise @clock.ClockError {
-  guard !bundle_basename(dir).to_lower().has_prefix(".moonclocksync-") else {
+  let directory = checked_output(dir)
+  guard !directory.basename().to_lower().has_prefix(".moonclocksync-") else {
     raise @clock.InvalidInput(
       dir, "Directory prefix .moonclocksync- is reserved for staging",
     )
   }
+  directory.require_unused(dir, bundle=true)
+  let mover = bundle_mover()
+  let error = mover.error()
+  guard error.is_empty() else { raise @clock.InvalidInput(dir, error) }
+  options.delivery = CheckedBundle(directory)
   let text = {
     errdefer (if options.delivery is StagedBundle(csv) { csv.discard() })
     render_command(command, options)
   }
   match options.delivery {
     // A failed gate still returns its original diagnostics and exit code.
-    NoTimeline => print_report(text, false)
-    StagedBundle(csv) => csv.commit_bundle(dir, text)
-    FilePublished =>
-      raise @clock.InvalidInput(dir, "Unexpected single-file delivery")
+    CheckedBundle(_) => print_report(text, false)
+    StagedBundle(csv) => csv.commit_bundle(dir, text, mover)
+    NoTimeline | FilePublished =>
+      raise @clock.InvalidInput(dir, "Unexpected bundle delivery state")
   }
 }
 
@@ -44,20 +56,21 @@ fn Stage::commit_bundle(
   self : Stage,
   dir : String,
   text : String,
+  mover : BundleMover,
 ) -> Unit raise @clock.ClockError {
   {
     errdefer self.discard()
-    let report = self.open_report()
-    report.prepare(dir, report_chunks(text))
     // Reject reports that verify-receipt or apply could not read back.
-    guard report.byte_count() <= 64.0 * 1024.0 * 1024.0 else {
+    guard bundle_report_fits(text, 64 * 1024 * 1024) else {
       raise @clock.InvalidInput(
         dir, "Bundle report exceeds 64 MiB. Use smaller batches or sync --summary",
       )
     }
+    let report = self.open_report()
+    report.prepare(dir, report_chunks(text))
     let error = self.seal_bundle()
     guard error.is_empty() else { raise @clock.InvalidInput(dir, error) }
-    let error = self.rename_bundle()
+    let error = self.rename_bundle(mover)
     guard error.is_empty() else { raise @clock.InvalidInput(dir, error) }
   }
   // Past the rename there is no rollback. A failed durability check is

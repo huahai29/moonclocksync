@@ -1,6 +1,8 @@
 ///|
 /// Pulse IDs are unique within a named session. Shared reference timestamps
 /// must be expressed on the same clock across all sessions.
+/// Kept as a public struct with private fields for source compatibility.
+#warnings("-pub_struct_all_private")
 pub struct SessionLog {
   priv groups : Map[String, Array[Event]]
 }

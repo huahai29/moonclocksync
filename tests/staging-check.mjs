@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
-  linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
+  existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
   renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -37,10 +37,115 @@ function inspect(hookText) {
 function detail(name, hookText) {
   return inspect(hookText).find(e => e.name === name).inspection;
 }
+// Simulate a filesystem returning the same unusable inode for both the
+// open descriptor and its path. Never rely on one side still being nonzero.
+function zeroInode(name) {
+  return `
+    const fs = require('node:fs'), path = require('node:path');
+    const { lstatSync, fstatSync, openSync } = fs;
+    const files = new Map();
+    fs.openSync = (file, ...args) => {
+      const fd = openSync(file, ...args);
+      files.set(fd, file);
+      return fd;
+    };
+    function alter(file, stat) {
+      const base = path.basename(String(file));
+      if (typeof stat?.ino === 'bigint' &&
+          (base === ${JSON.stringify(name)} || (${name === 'stage'} && base.startsWith('.moonclocksync-'))))
+        stat.ino = 0n;
+      return stat;
+    }
+    fs.lstatSync = (file,...args) => alter(file, lstatSync(file,...args));
+    fs.fstatSync = (fd,...args) => alter(files.get(fd), fstatSync(fd,...args));
+  `;
+}
 try {
   assert.deepEqual(inspect(), []);
   run([...detailed, '--details'], 2);
   run([...align, output, '--details'], 2);
+  for (const name of ['parent', 'stage', 'owner', 'timeline.csv', 'report.json']) {
+    const container = join(dir, 'check-' + name, 'parent');
+    mkdirSync(container, { recursive: true });
+    const dest = join(container, 'out');
+    const args = name === 'report.json' ? [...align, '--bundle-out', dest] : [...align, dest];
+    const result = run(args, 2, zeroInode(name));
+    assert.match(result.stderr, /unreliable .*identity/);
+    assert(!existsSync(dest));
+    const remaining = readdirSync(container);
+    if (name === 'parent') {
+      assert.deepEqual(remaining, []);
+      assert.match(run(['inspect-staging', container], 2, zeroInode(name)).stderr,
+        /unreliable directory identity/);
+    } else {
+      // Cleanup must not unlink an entry it cannot identify.
+      assert.equal(remaining.length, 1);
+      assert.match(remaining[0], /^\.moonclocksync-/);
+      if (name !== 'stage') assert(existsSync(join(container, remaining[0], name)));
+    }
+  }
+
+  // Stop a real bundle before its marker is removed. A competing directory
+  // must be compared to the private directory, not to timeline.csv.
+  const parent = join(dir, 'bundles');
+  mkdirSync(parent);
+  const dest = join(parent, 'result');
+  const interrupted = run([...align, '--bundle-out', dest], 87, `
+    const fs = require('node:fs'), unlink = fs.unlinkSync;
+    fs.unlinkSync = file => {
+      if (require('node:path').basename(file) === 'owner') process.exit(87);
+      unlink(file);
+    };
+  `);
+  const bundleInfo = hook => JSON.parse(
+    run(['inspect-staging', parent, '--details'], 0, hook).stdout,
+  ).entries[0].inspection;
+  const expected = {
+    state: 'observed', pid: interrupted.pid, process_state: 'absent',
+    target: 'result', target_kind: 'directory', target_state: 'missing',
+  };
+  const absent = `process.kill = () => { throw Object.assign(Error(), {code:'ESRCH'}); };`;
+  assert.deepEqual(bundleInfo(absent), expected);
+  const stage = join(parent, readdirSync(parent)[0]);
+  const note = join(stage, 'owner');
+  const record = readFileSync(note, 'utf8');
+  mkdirSync(dest);
+  const noContents = `
+    const fs = require('node:fs'), path = require('node:path');
+    for (const op of ['openSync', 'opendirSync', 'readdirSync', 'lstatSync']) {
+      const call = fs[op];
+      fs[op] = (file, ...args) => {
+        if ((op !== 'lstatSync' && path.basename(file) === 'result') ||
+            path.basename(path.dirname(file)) === 'result') process.exit(79);
+        return call(file,...args);
+      };
+    }
+  `;
+  assert.deepEqual(bundleInfo(absent + noContents), { ...expected, target_state: 'different_directory' });
+  assert.deepEqual(bundleInfo(zeroInode('result')), { state: 'unverified' });
+  // Simulate a filesystem alias, without creating a traversable link.
+  assert.equal(bundleInfo(`
+    const fs = require('node:fs'), stat = fs.lstatSync;
+    fs.lstatSync = (file,...args) => stat(require('node:path').basename(file) === 'result'
+      ? ${JSON.stringify(stage)} : file, ...args);
+  `).target_state, 'same_directory');
+  const [, pid, fileId, folderId] = record.split('\n');
+  for (const bad of [record.replace(folderId, '1:0'), record.replace('result', '../secret.csv')]) {
+    writeFileSync(note, bad);
+    assert.deepEqual(bundleInfo('process.kill = () => process.exit(75);'), { state: 'unverified' });
+  }
+  // v1 could denote either delivery mode. Preserve its exact JSON shape
+  // and do not infer its target kind from a competing directory.
+  writeFileSync(note, `moonclocksync.stage.v1\n${pid}\n${fileId}\nresult\n`);
+  assert.deepEqual(bundleInfo(absent), {
+    state: 'observed', pid: interrupted.pid, process_state: 'absent',
+    target: 'result', target_state: 'unknown',
+  });
+  writeFileSync(note, record);
+  renameSync(dest, dest + '.saved');
+  writeFileSync(dest, 'unrelated');
+  assert.equal(bundleInfo().target_state, 'unknown');
+  assert.equal(readFileSync(dest, 'utf8'), 'unrelated');
 
   // Capture the publisher on both sides of the exclusive link and then
   // terminate without cleanup. All artifacts are confined to our own temp dir.
@@ -64,7 +169,7 @@ try {
   const { name, inspection: before } = sample('before.json');
   assert.deepEqual(before, {
     state: 'observed', pid: stopped.pid, process_state: 'present',
-    target: basenameOut, target_state: 'missing',
+    target: basenameOut, target_kind: 'file', target_state: 'missing',
   });
   assert.deepEqual(sample('after.json').inspection, { ...before, target_state: 'same_file' });
   assert.deepEqual(JSON.parse(run(listing).stdout).entries, [{ name, kind: 'directory' }]);
@@ -163,7 +268,7 @@ try {
     ![name,basename(sibling),basename(link)].includes(n));
   assert.equal(files.length, 1);
   assert.equal(readFileSync(join(dir,files[0],'owner'),'utf8'), 'foreign');
-  console.log('Staging: live publisher, interrupted link, identity, hostile markers and read-only inspection passed.');
+  console.log('Staging: interrupted file and bundle, zero inodes, v1 records and read-only inspection passed.');
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

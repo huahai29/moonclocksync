@@ -37,6 +37,14 @@ try {
   cli(['verify-receipt', ...out('checked.json'), report, 'ok.csv']);
   assert.equal(JSON.parse(load('checked.json')).passed, true);
   const first = load(report);
+  // Read-only preflight precedes input loading, even without a CSV. Invalid
+  // CSV parents are attributed to the CSV, not to the valid report path.
+  const collision = cli(['verify', 'missing.csv', 'other.csv', ...out(report)], 2);
+  assert.match(collision.stderr, /^复验 结果\.json: EEXIST/);
+  const invalidCsv = cli([...align, 'missing/out.csv', ...out('good.json')], 2);
+  assert.match(invalidCsv.stderr, /^missing\/out\.csv: /);
+  assert.ok(!existsSync(file('good.json')));
+  noTemps();
   for (const name of [report, 'ok.csv', 'missing/report', '']) {
     cli([...align, 'unwritten.csv', ...out(name)], 2);
     assert.equal(load(report), first);

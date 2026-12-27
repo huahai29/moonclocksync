@@ -8,7 +8,7 @@ MoonClockSync 用同步脉冲把控制器、传感器和相机的离线日志放
 
 ## 快速开始
 
-在含 0.16.0 功能的源码目录运行以下命令。需要 [MoonBit SDK](https://www.moonbitlang.com/download/) 和 Node.js 22.3+。示例使用合成数据，无需连接设备。所有输出请使用新文件名。
+安装 [MoonBit SDK](https://www.moonbitlang.com/download/)（`moonc >= 1.0.0-rc3`）和 Node.js 22.3+。在[源码仓库](https://github.com/huahai29/moonclocksync)根目录运行以下命令。示例使用合成数据，无需连接设备。所有输出请使用新文件名。
 
 ```sh
 moon run --target js cmd/main -- align examples/reference.csv examples/device.csv timeline.csv --receipt --report-out report.json
@@ -64,7 +64,7 @@ moon run --target js cmd/main -- help sync
 
 ## 在 MoonBit 项目中使用
 
-已发布的核心库通过 Mooncakes 安装。核心只依赖 MoonBit 标准库，支持 JS、Wasm GC、Wasm 和 Native。
+已发布的核心库通过 [Mooncakes](https://mooncakes.io/docs/huahai29/moonclocksync) 安装。核心只依赖 MoonBit 标准库，支持 JS、Wasm GC、Wasm 和 Native。
 
 ```sh
 moon add huahai29/moonclocksync
@@ -86,12 +86,25 @@ match result.timeline {
 moon run examples/align --target wasm-gc
 ```
 
+## 从源码检查、构建和测试
+
+在 GitHub 仓库根目录执行以下命令。`moon build` 构建 CLI，`moon test` 运行核心库和 CLI 的 JS 测试。上面的 `examples/align` 示例应将第 5 秒对齐到第 17 秒，收紧预算后阻止导出。
+
+```sh
+node scripts/check-toolchain.mjs
+moon check --deny-warn --target all
+moon build --target js --release cmd/main
+moon test --target js
+```
+
+[完整验证流程](CONTRIBUTING.md)还包含四后端测试、独立求解对照和发布包消费测试。开发脚本和跨平台测试仅随源码仓库提供。
+
 ## 真实数据验收
 
 - [IBL 两次录制](docs/实测记录.md)和[三设备回放](docs/三设备回放.md)展示实测、留出验证和可复现的故障注入。
 - [四探头网络授时](docs/网络授时回放.md)的 107 条留出观测均在预测区间内，仍有 1 条最坏误差上界超出预算。观测一致与精度可保证是两项不同的判断。
 - [手机接收机](docs/手机时钟回放.md)、[飞控](docs/外部时钟回放.md)、[独立求解验证](docs/独立验证.md)与[性能基准](docs/性能基准.md)列出适用范围和复现步骤。
 
-[工程结构](docs/工程结构.md) · [API 兼容性](docs/API兼容性.md) · [本版验收](docs/0.16.0验收.md) · [验证记录](docs/验证记录.md) · [贡献指南](CONTRIBUTING.md) · [路线图](ROADMAP.md)
+[工程结构](docs/工程结构.md) · [API 兼容性](docs/API兼容性.md) · [本版验收](docs/0.16.1验收.md) · [验证记录](docs/验证记录.md) · [贡献指南](CONTRIBUTING.md) · [路线图](ROADMAP.md)
 
 本项目使用 [MIT 许可证](LICENSE)。CSV 状态机改编自 MIT 许可的 [moonplacement](https://github.com/huahai29/moonplacement)，详见[第三方声明](THIRD_PARTY_NOTICES.md)。

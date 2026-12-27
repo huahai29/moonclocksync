@@ -2,6 +2,8 @@
 /// An owned snapshot of the marks, policy and joint calibration outcome for
 /// one recording. No event IDs or per-batch results are retained. The same
 /// snapshot accepts both in-memory and chunked event batches.
+/// Kept as a public struct with private fields for source compatibility.
+#warnings("-pub_struct_all_private")
 pub struct SyncSnapshot {
   priv clocks : Map[String, String]
   priv header : JointReport

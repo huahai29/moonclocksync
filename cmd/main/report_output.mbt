@@ -16,8 +16,7 @@ extern "js" fn distinct_outputs(
   csv : CheckedDirectory,
 ) -> String =
   #| (a, b) => {
-  #|   if (a.error || b.error) return a.error || b.error;
-  #|   if (a.original.dev !== b.original.dev || a.original.ino !== b.original.ino) return '';
+  #|   if (!a.same(a.original,b.original)) return '';
   #|   const key = s => process.platform === 'win32' || process.platform === 'darwin'
   #|     ? s.normalize('NFC').toUpperCase() : s;
   #|   return key(a.name) === key(b.name) ? 'CSV and report need distinct paths' : '';
@@ -61,12 +60,9 @@ fn deliver_report(
     print_report(text, published)
     return
   }
-  let directory = check_directory(output, true, windows_component)
+  let directory = checked_output(output)
   let (stage, text, published) = if timeline is Some(csv) {
-    let reason = distinct_outputs(
-      directory,
-      check_directory(csv, true, windows_component),
-    )
+    let reason = distinct_outputs(directory, checked_output(csv))
     guard reason.is_empty() else { raise @clock.InvalidInput(output, reason) }
     let stage = begin_stage(directory, true)
     errdefer stage.discard()
@@ -76,6 +72,7 @@ fn deliver_report(
     (stage, text, published)
   } else {
     // Inspection must never include its own report's staging directory.
+    directory.require_unused(output)
     let (text, published) = render()
     (begin_stage(directory, true), text, published)
   }

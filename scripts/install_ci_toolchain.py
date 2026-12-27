@@ -8,18 +8,18 @@ import subprocess
 import tempfile
 import zipfile
 
-VERSION = "1.0.0-rc1+3c0520448"
+VERSION = "1.0.0-rc3+59b6157b9"
 BASE = "https://cli.moonbitlang.com"
 # Review all four artifacts together when updating .moonbit-version.
 # Entries are SHA-256 of the SDK archive and of the matching core archive.
 PINS = {
     "linux": (
-        "113527a9037fe12e463e6ac1e7698116bf703730243096328e4ac7e2774307c0",
-        "a3f7d82f1195e28ad9aad7b9b8b4cbca490cbf8146b306a376ea3beba4173751",
+        "578dae6dfa7abb5d2a3e7c5072457daeacfeb0ae025623a987a576d43cc10e74",
+        "29b5deb23d0deee17dfac59f71a68e74df41d5c6fc3a94a8029a50404c88c5e8",
     ),
     "windows": (
-        "6f2d0b32a2327decbcee14b39bd037c831ab055b6faf5bb9d1afe5db28fda0ab",
-        "77e1b9c73a9aba7bfa7a5c06687ba7ab2335305c8328e168bdc25d9f6237a08c",
+        "185e2d51d0e8f64fbd08b78927f5f3ef10c88b7207adcb3771ecd3222edae1b2",
+        "c296c4cc51ad9f683c655687c7675af5aee628d781f499fe08b64330d9dc01ff",
     ),
 }
 

@@ -7,6 +7,8 @@ priv struct EdgeRecord {
 
 ///|
 /// A log whose pulse numbers are implicit in the pulse rows.
+/// Kept as a public struct with private fields for source compatibility.
+#warnings("-pub_struct_all_private")
 pub struct EdgeTrace {
   priv records : Array[EdgeRecord]
   priv pulse_times : Array[Double]

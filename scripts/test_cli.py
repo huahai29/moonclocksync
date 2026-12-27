@@ -494,12 +494,13 @@ class CliTest(unittest.TestCase):
         self.assertTrue(self.json_cli("verify-receipt", receipt, bundle / "timeline.csv")["passed"])
         if full:
             with events.open("a", encoding="ascii") as handle:
-                handle.write("last,d0,12\\n")
+                handle.write("last,d0,12\n")
             blocked = self.work / "too-many.csv"
-            self.run_cli(*args, "--summary", blocked, status=2)
-            self.assertFalse(blocked.exists())
-            self.run_cli(*args, "--summary", "--bundle-out", blocked, status=2)
-            self.assertFalse(blocked.exists())
+            for flags in ([], ["--bundle-out"]):
+                with self.subTest(flags=flags):
+                    result = self.run_cli(*args, "--summary", *flags, blocked, status=2)
+                    self.assertIn("CSV exceeds 1000000 data rows", result.stderr)
+                    self.assertFalse(blocked.exists())
 
     def test_summary_single_clock_repairs_at_capacity(self):
         names = [f"clock{k}" for k in range(32)]

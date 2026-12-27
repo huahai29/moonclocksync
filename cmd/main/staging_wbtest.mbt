@@ -38,23 +38,46 @@ test "receipt byte counts stay exact above Int32 and reject bad_name sums" {
 
 ///|
 test "owner markers bind one basename and a strict positive pid to a staged identity" {
-  let marker = owner_record(709, "温度 🔬.csv", "5:81")
-  assert_eq(parse_owner(marker, "5:81"), Some((709, "温度 🔬.csv")))
-  assert_eq(parse_owner(marker, "5:82"), None)
+  let marker = owner_record(709, "温度 🔬.csv", "5:81", "5:12", "file")
+  assert_eq(
+    parse_owner(marker, "5:81", "5:12"),
+    Some((709, "温度 🔬.csv", "file")),
+  )
+  assert_eq(parse_owner(marker, "5:82", "5:12"), None)
   for malformed in ["", marker + "!", marker + "\n", "\u{FEFF}" + marker] {
-    assert_eq(parse_owner(malformed, "5:81"), None)
+    assert_eq(parse_owner(malformed, "5:81", "5:12"), None)
   }
   for pid in ["-1", "0", "+709", "000709", "1e3", "2147483648", "1.0", "1 2"] {
     let bad = marker.replace_all(old="709", new=pid)
-    assert_eq(parse_owner(bad, "5:81"), None)
+    assert_eq(parse_owner(bad, "5:81", "5:12"), None)
   }
   for
     bad_name in [
       ".", "..", "../x", "D:\\x", "\\\\server\\x", "/etc/file", "out:stream", "COM¹.csv",
       "x\n", "x\r", "x\u{7F}", "x\u{0}", "x\u{2028}", "NUL.txt",
     ] {
-    assert_eq(owner_record(709, bad_name, "5:81"), "")
+    assert_eq(owner_record(709, bad_name, "5:81", "5:12", "file"), "")
     let bad = marker.replace_all(old="温度 🔬.csv", new=bad_name)
-    assert_eq(parse_owner(bad, "5:81"), None)
+    assert_eq(parse_owner(bad, "5:81", "5:12"), None)
   }
+}
+
+///|
+test "directory delivery binds both identities and preserves untyped v1 records" {
+  let legacy = "moonclocksync.stage.v1\n709\n5:81\nout\n"
+  assert_eq(parse_owner(legacy, "5:81", "5:12"), Some((709, "out", "")))
+  assert_eq(parse_owner(legacy, "5:82", "5:12"), None)
+  let marker = owner_record(709, "out", "5:81", "5:12", "directory")
+  assert_eq(
+    parse_owner(marker, "5:81", "5:12"),
+    Some((709, "out", "directory")),
+  )
+  assert_eq(parse_owner(marker, "5:81", "5:13"), None)
+  assert_eq(parse_owner(marker, "5:82", "5:12"), None)
+  for kind in ["", "Directory", "dir", "directory\nfile"] {
+    let bad = marker.replace_all(old="directory", new=kind)
+    assert_eq(parse_owner(bad, "5:81", "5:12"), None)
+  }
+  assert_eq(owner_record(709, "out", "5:0", "5:12", "directory"), "")
+  assert_eq(owner_record(709, "out", "5:81", "5:0", "directory"), "")
 }

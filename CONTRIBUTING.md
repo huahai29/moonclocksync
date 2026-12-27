@@ -4,7 +4,7 @@
 
 ## 环境要求
 
-- MoonBit SDK（`moonc >= 0.10.16`，CI 固定版本见 `.moonbit-version`）
+- MoonBit SDK（`moonc >= 1.0.0-rc3`，CI 固定版本见 `.moonbit-version`）
 - Node.js 22.3+
 - Python 3.10+（仅用于 CI 工具链安装、CLI 测试、发布包验证、独立数值对照和可选 IBL、RIPE Atlas 数据下载，无第三方依赖）
 - [事务交付测试](docs/CLI安全交付.md#事务式目录交付)需要 Windows PowerShell 或 Linux 的 `/proc/self/fd` 与支持 `--no-copy` 的 GNU `/usr/bin/mv`。目录测试需要可写的本地临时目录。
@@ -20,6 +20,7 @@ node scripts/version.mjs --write
 moon info
 node scripts/check-api.mjs
 moon check --deny-warn --target all
+moon build --target js --release cmd/main
 moon test --target js
 moon test --target wasm-gc -p huahai29/moonclocksync
 moon test --target wasm -p huahai29/moonclocksync
@@ -36,7 +37,7 @@ moon run --target wasm-gc tests/network_reference
 moon run --target wasm-gc tests/acceptance
 moon run --target wasm-gc tests/reference
 python tests/package_smoke.py
-node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs tests/benchmark-check.test.mjs tests/version-check.test.mjs tests/snapshot-benchmark.test.mjs tests/api-check.test.mjs
+node --test tests/coverage-check.test.mjs tests/consistency-check.test.mjs tests/benchmark-check.test.mjs tests/version-check.test.mjs tests/snapshot-benchmark.test.mjs tests/api-check.test.mjs tests/toolchain-check.test.mjs
 python tests/test_install_ci_toolchain.py
 python tests/test_fetch_ibl.py
 python tests/test_fetch_atlas.py
@@ -61,7 +62,7 @@ node tests/consistency.check.mjs artifacts/consistency
 
 ## CI 依赖更新
 
-工作流以完整提交固定 GitHub Actions。升级时在各 Action 官方仓库核对对应标签和提交。CI 只为 Linux 与 Windows x86_64 安装固定工具链，使用 `curl` 下载、Linux 使用 `tar` 解包。更新 `.moonbit-version` 时，须核对 MoonBit 官方发行的两套 SDK 和两份核心库压缩包，复核 SHA-256 后同步修改 [CI 安装脚本](scripts/install_ci_toolchain.py) 中的版本与摘要。两个压缩包都验证成功后才解包。请分别在两种系统验证安装和 `node scripts/check-toolchain.mjs --exact`。
+工作流以完整提交固定 GitHub Actions。升级时在各 Action 官方仓库核对对应标签和提交。CI 只为 Linux 与 Windows x86_64 安装固定工具链，使用 `curl` 下载、Linux 使用 `tar` 解包。更新 `.moonbit-version` 时，须核对 MoonBit 官方发行的两套 SDK 和两份核心库压缩包，复核 SHA-256 后同步修改 [CI 安装脚本](https://github.com/huahai29/moonclocksync/blob/main/scripts/install_ci_toolchain.py) 中的版本与摘要。两个压缩包都验证成功后才解包。请分别在两种系统验证安装和 `node scripts/check-toolchain.mjs --exact`。
 
 ## 规范说明
 

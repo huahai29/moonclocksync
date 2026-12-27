@@ -6,8 +6,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const baseline = '0.15.0';
-const digest = 'f4b0d60566b986f25d42dd659c6cb42e56f9543c51857fbddd0e885fb2033db0';
+const baselines = [
+  ['0.15.0', 'f4b0d60566b986f25d42dd659c6cb42e56f9543c51857fbddd0e885fb2033db0'],
+  ['0.16.0', '11cd6136b3e2ff2a7733f3fc857e99fcda75a1ca5795de7962615321763db73b'],
+];
 
 function tokens(text) {
   const result = [];
@@ -16,7 +18,9 @@ function tokens(text) {
     const offset = pattern.lastIndex;
     const token = pattern.exec(text)?.[0];
     if (!token) throw Error('unknown token near ' + JSON.stringify(text.slice(offset, offset + 40)));
-    if (!/^\s|^\/\//.test(token)) result.push(token);
+    // moon info emits this marker when a struct cannot be destructured exhaustively.
+    if (/^\/\/\s*private\s+fields\s*$/.test(token)) result.push('// private fields');
+    else if (!/^\s|^\/\//.test(token)) result.push(token);
   }
   return result;
 }
@@ -118,9 +122,15 @@ function parse(text) {
       const kind = requireToken(t => ['struct', 'enum', 'suberror'].includes(t), 'struct, enum or suberror');
       const key = 'type ' + typeId();
       const members = new Map();
+      let privateFields = false;
       expect('{');
       while (!accept('}')) {
         if (kind === 'struct') {
+          if (accept('// private fields')) {
+            if (privateFields) throw Error('duplicate private fields marker for ' + key);
+            privateFields = true;
+            continue;
+          }
           const mutable = accept('mut') ? 'mut ' : '';
           const field = id();
           expect(':');
@@ -131,7 +141,7 @@ function parse(text) {
         }
       }
       if (kind !== 'struct' && !members.size) throw Error('no variants for ' + key);
-      insert(entries, key, { signature: access + ' ' + kind, derives, members });
+      insert(entries, key, { signature: access + ' ' + kind, derives, members, privateFields });
     }
   }
   if (!entries.size) throw Error('empty public interface');
@@ -158,6 +168,7 @@ export function compareApi(previous, current) {
     }
     check(key, before.signature, after.signature);
     if (!before.members) continue;
+    check(key + ' private fields', before.privateFields, after.privateFields);
     check(key + ' #derive', before.derives.join(', '), after.derives.join(', '));
     if (!before.signature.endsWith('struct') && before.members.size === after.members.size) {
       check(key + ' variant sequence', [...before.members.keys()].join(', '),
@@ -177,20 +188,28 @@ export function compareApi(previous, current) {
 
 export function checkFiles(root) {
   const read = path => readFileSync(resolve(root, path), 'utf8').replaceAll('\r\n', '\n');
-  const base = read('tests/api/' + baseline + '.mbti.txt');
-  if (createHash('sha256').update(base).digest('hex') !== digest) {
-    throw Error('modified API baseline ' + baseline);
-  }
-  const result = compareApi(base, read('pkg.generated.mbti'));
-  if (result.issues.length) throw Error(result.issues.join('\n'));
-  return result;
+  const pinned = baselines.map(([baseline, digest]) => {
+    const base = read('tests/api/' + baseline + '.mbti.txt');
+    if (createHash('sha256').update(base).digest('hex') !== digest) {
+      throw Error('modified API baseline ' + baseline);
+    }
+    return { baseline, base };
+  });
+  const current = read('pkg.generated.mbti');
+  return pinned.map(({ baseline, base }) => {
+    const result = compareApi(base, current);
+    if (result.issues.length) throw Error('Against ' + baseline + '\n' + result.issues.join('\n'));
+    return { baseline, ...result };
+  });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const { checked, added } = checkFiles(fileURLToPath(new URL('../', import.meta.url)));
-    console.log('Root API compatible with ' + baseline + ' (' + checked + ' declarations).');
-    for (const key of added) console.log('  + ' + key);
+    const results = checkFiles(fileURLToPath(new URL('../', import.meta.url)));
+    for (const { baseline, checked, added } of results) {
+      console.log('Root API compatible with ' + baseline + ' (' + checked + ' declarations).');
+      for (const key of added) console.log('  + ' + key);
+    }
   } catch (error) {
     console.error('Root API check failed\n' + error.message);
     process.exitCode = 1;

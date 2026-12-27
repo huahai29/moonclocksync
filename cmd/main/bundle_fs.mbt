@@ -25,9 +25,10 @@ extern "js" fn Stage::seal_bundle(self : Stage) -> String =
   #|       const fd = fs.openSync(s.folder,c.O_RDONLY | (c.O_DIRECTORY ?? 0) | (c.O_NOFOLLOW ?? 0));
   #|       try {
   #|         const dir = fs.fstatSync(fd,{bigint:true});
-  #|         if (dir.dev !== s.folderStat.dev || dir.ino !== s.folderStat.ino)
+  #|         if (!dir.isDirectory() || !s.same(dir,s.folderStat))
   #|           throw Error('staging directory replaced');
-  #|         fs.fsyncSync(fd);
+  #|         const sync = s.syncDirectory(fd);
+  #|         if (sync !== 'synced' && sync !== 'unsupported') throw Error(sync);
   #|       } finally { fs.closeSync(fd); }
   #|     }
   #|     for (const file of [s,s.report]) {
@@ -36,7 +37,7 @@ extern "js" fn Stage::seal_bundle(self : Stage) -> String =
   #|     }
   #|     s.checkPair = folder => {
   #|       const d = fs.lstatSync(folder,{bigint:true});
-  #|       if (!d.isDirectory() || d.dev !== s.folderStat.dev || d.ino !== s.folderStat.ino)
+  #|       if (!d.isDirectory() || !s.same(d,s.folderStat))
   #|         throw Error('bundle directory replaced');
   #|       for (const file of [s,s.report]) {
   #|         const entry = p.join(folder,p.basename(file.source));
@@ -45,7 +46,7 @@ extern "js" fn Stage::seal_bundle(self : Stage) -> String =
   #|         const fd = fs.openSync(entry,c.O_RDONLY | (c.O_NONBLOCK ?? 0) | (c.O_NOFOLLOW ?? 0));
   #|         try {
   #|           const st = fs.fstatSync(fd,{bigint:true});
-  #|           if (!st.isFile() || st.dev !== file.identity.dev || st.ino !== file.identity.ino ||
+  #|           if (!st.isFile() || !s.same(st,file.identity) ||
   #|               st.size !== BigInt(file.size) || st.nlink !== 1n)
   #|             throw Error('bundle file changed');
   #|           file.checkDigest(fd);
@@ -57,7 +58,7 @@ extern "js" fn Stage::seal_bundle(self : Stage) -> String =
   #|         const entry = p.join(folder,p.basename(file.source));
   #|         const last = fs.lstatSync(entry,{bigint:true});
   #|         const st = file.sealed;
-  #|         if (!last.isFile() || last.dev !== st.dev || last.ino !== st.ino || last.size !== st.size ||
+  #|         if (!last.isFile() || !s.same(last,st) || last.size !== st.size ||
   #|             last.nlink !== 1n || last.ctimeNs !== st.ctimeNs || last.mtimeNs !== st.mtimeNs)
   #|           throw Error('bundle file changed during verification');
   #|       }
@@ -68,44 +69,73 @@ extern "js" fn Stage::seal_bundle(self : Stage) -> String =
   #| }
 
 ///|
+priv type BundleMover
+
+///|
+extern "js" fn BundleMover::error(self : BundleMover) -> String =
+  #| mover => mover.error ?? ''
+
+///|
 // Neither POSIX rename (an empty directory) nor Node's Windows rename
 // (a regular file) always refuses to replace a late competitor. Invoke
 // only fixed OS operations, without interpolating either path into code.
-extern "js" fn Stage::rename_bundle(self : Stage) -> String =
-  #| s => {
-  #|   const fs = s.fs;
+extern "js" fn bundle_mover() -> BundleMover =
+  #| () => {
+  #|   const fs = process.getBuiltinModule('node:fs');
   #|   const p = process.getBuiltinModule('node:path');
   #|   const cp = process.getBuiltinModule('node:child_process');
-  #|   const exists = path => fs.lstatSync(path,{bigint:true,throwIfNoEntry:false});
-  #|   const ours = entry => entry?.isDirectory() &&
-  #|     entry.dev === s.folderStat.dev && entry.ino === s.folderStat.ino;
   #|   try {
-  #|     let move, required;
   #|     if (process.platform === 'win32') {
   #|       const root = process.env.SystemRoot;
   #|       if (!root || !p.isAbsolute(root)) throw Error('Invalid SystemRoot');
   #|       const system = p.join(root,'System32');
   #|       const exe = p.join(system,'WindowsPowerShell','v1.0','powershell.exe');
-  #|       required = 'Windows PowerShell and Directory.Move';
-  #|       move = () => cp.spawnSync(exe,[
+  #|       const required = 'Windows PowerShell and Directory.Move';
+  #|       fs.accessSync(exe,fs.constants.X_OK);
+  #|       if (!fs.statSync(exe).isFile()) throw Error('Bundle delivery requires ' + required);
+  #|       const move = s => cp.spawnSync(exe,[
   #|         '-NoLogo','-NoProfile','-NonInteractive','-Command',
-  #|         'try { [System.IO.Directory]::Move($env:MCS_FROM,$env:MCS_TO) } catch { exit 1 }'
-  #|       ],{cwd:system,windowsHide:true,stdio:'ignore',env:{
+  #|         '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ' +
+  #|         'try { [System.IO.Directory]::Move($env:MCS_FROM,$env:MCS_TO) } ' +
+  #|         'catch { $e = $_.Exception.GetBaseException(); ' +
+  #|         '[Console]::Error.WriteLine($e.GetType().Name + ": " + $e.Message); exit 1 }'
+  #|       ],{cwd:system,windowsHide:true,stdio:['ignore','ignore','pipe'],encoding:'utf8',env:{
   #|         SystemRoot:root,windir:root,Path:system,MCS_FROM:s.folder,MCS_TO:s.target
   #|       }});
-  #|     } else if (process.platform === 'linux') {
+  #|       return {move,required};
+  #|     }
+  #|     if (process.platform === 'linux') {
   #|       const base = '/proc/self/fd/3/';
-  #|       required = '/proc and GNU /usr/bin/mv --no-copy';
-  #|       move = () => cp.spawnSync('/usr/bin/mv',[
-  #|         '--no-copy','--no-clobber','--no-target-directory','--',
+  #|       const required = '/proc and GNU /usr/bin/mv --no-copy';
+  #|       const flags = ['--no-copy','--no-clobber','--no-target-directory'];
+  #|       const probe = cp.spawnSync('/usr/bin/mv',[...flags,'--version'],{
+  #|         encoding:'utf8',env:{LC_ALL:'C'},timeout:5000
+  #|       });
+  #|       if (probe.status !== 0 || !probe.stdout?.includes('GNU coreutils'))
+  #|         throw Error('Bundle delivery requires ' + required + ': ' +
+  #|           (probe.error?.message || probe.stderr?.trim() || 'unsupported mv'));
+  #|       const move = s => cp.spawnSync('/usr/bin/mv',[
+  #|         ...flags,'--',
   #|         base+p.basename(s.folder),base+p.basename(s.target)
   #|       ],{stdio:['ignore','ignore','pipe',s.directory],encoding:'utf8',env:{LC_ALL:'C'}});
-  #|     } else {
-  #|       throw Error('Exclusive bundle directory rename unavailable on this platform');
+  #|       return {move,required};
   #|     }
+  #|     throw Error('Exclusive bundle directory rename unavailable on this platform');
+  #|   } catch(e) { return {error:e.message || e.code || 'Bundle preflight failed'}; }
+  #| }
+
+///|
+extern "js" fn Stage::rename_bundle(
+  self : Stage,
+  mover : BundleMover,
+) -> String =
+  #| (s,mover) => {
+  #|   const exists = path => s.fs.lstatSync(path,{bigint:true,throwIfNoEntry:false});
+  #|   const ours = entry => entry?.isDirectory() && s.same(entry,s.folderStat);
+  #|   try {
   #|     s.checkFolder();
   #|     if (exists(s.target)) throw Error('EEXIST: output already exists');
-  #|     const moved = move();
+  #|     const moved = mover.move(s);
   #|     // A successful no-clobber command may have skipped a collision.
   #|     // Conversely, a different directory can reuse the old source name.
   #|     // Only clean up if the original stage is still there.
@@ -114,7 +144,7 @@ extern "js" fn Stage::rename_bundle(self : Stage) -> String =
   #|     if (!ours(target) && ours(exists(s.folder))) {
   #|       s.renamed = false;
   #|       if (target) throw Error('EEXIST: output already exists');
-  #|       throw Error('Bundle rename failed. Requires ' + required + ': ' +
+  #|       throw Error('Bundle rename failed. Requires ' + mover.required + ': ' +
   #|         (moved.error?.message || moved.stderr?.trim() || 'rename refused'));
   #|     }
   #|     if (moved.status !== 0 || !ours(target)) throw Error('Directory rename outcome unconfirmed');
