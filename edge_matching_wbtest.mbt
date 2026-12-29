@@ -618,3 +618,49 @@ test "physical conflict checks reject an unordered internal proposal" {
     fails_clock_error(() => mark_edge_conflicts(r, d, p, 1, [false, false])),
   )
 }
+
+///|
+test "edge diagnostics preserve residuals inside the floating point margin" {
+  let anchors = read_pulse_anchors("reference_pulse,device_pulse\n1,1\n3,3")
+  let device = EdgeTrace::from_pulse_times([0.0, 1.0, 100000.0])
+  let t = 1.0010000000005
+  let reference = EdgeTrace::from_pulse_times([0.0, t, 100000.0])
+  let report = match_edges(reference, device, anchors, 1.0).report
+  assert_eq(report.inferred_pairs, 1)
+  assert_true((t - 1.0) * 1000.0 > report.tolerance_ms)
+  assert_eq(report.max_inferred_residual_ms, Some((t - 1.0) * 1000.0))
+  let outside = EdgeTrace::from_pulse_times([0.0, 1.0010000002, 100000.0])
+  assert_eq(match_edges(outside, device, anchors, 1.0).report.inferred_pairs, 0)
+}
+
+///|
+test "edge tolerance may not round up to a subnormal tick in seconds" {
+  let anchors = read_pulse_anchors("reference_pulse,device_pulse\n1,1\n3,3")
+  let device = EdgeTrace::from_pulse_times([0.0, 5.0e-324, 2.0e-323])
+  let reference = EdgeTrace::from_pulse_times([0.0, 1.0e-323, 2.0e-323])
+  let refused = try {
+    ignore(match_edges(reference, device, anchors, 2.5e-321))
+    false
+  } catch {
+    InvalidInput("tolerance_ms", _) => true
+    _ => false
+  }
+  assert_true(refused)
+}
+
+///|
+test "edge residuals that overflow milliseconds fail before reporting" {
+  let anchors = read_pulse_anchors("reference_pulse,device_pulse\n1,1\n3,3")
+  let largest = 0x7fefffffffffffffUL.reinterpret_as_double()
+  let x = 3.0e305 - largest / 1000.0 - 1.0e290
+  let device = EdgeTrace::from_pulse_times([0.0, x, 9.0e305])
+  let reference = EdgeTrace::from_pulse_times([0.0, 3.0e305, 9.0e305])
+  let refused = try {
+    ignore(match_edges(reference, device, anchors, largest))
+    false
+  } catch {
+    CalibrationError("Inferred edge residual overflowed") => true
+    _ => false
+  }
+  assert_true(refused)
+}

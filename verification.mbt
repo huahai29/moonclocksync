@@ -150,6 +150,7 @@ fn offset_errors(
 
 ///|
 fn evaluate(
+  observations : Array[Pair],
   training : Array[Pair],
   test_set : Array[Pair],
   options : CalibrationOptions,
@@ -195,7 +196,7 @@ fn evaluate(
       piecewise_unavailable = Some(reason)
   }
   let (before_s, after_s) = tested_distances(
-    fit, piecewise_model, test_set, options,
+    fit, piecewise_model, test_set, observations, options,
   )
   {
     ..holdout,
@@ -240,18 +241,21 @@ fn verify_matched(
     matched_pulses: count,
     reference_only_pulses: matched.reference_only,
     device_only_pulses: matched.device_only,
-    interleaved: evaluate(interleaved_train, interleaved_test, options),
+    interleaved: evaluate(pairs, interleaved_train, interleaved_test, options),
     final_fifth: evaluate(
+      pairs,
       pairs[:final_cutoff].to_owned(),
       pairs[final_cutoff:].to_owned(),
       options,
     ),
     middle_fifth: evaluate(
+      pairs,
       gap_train,
       pairs[gap_start:gap_end].to_owned(),
       options,
     ),
     first_fifth: evaluate(
+      pairs,
       pairs[first_cutoff:].to_owned(),
       pairs[:first_cutoff].to_owned(),
       options,

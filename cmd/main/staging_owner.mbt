@@ -97,7 +97,9 @@ extern "js" fn inspect_owner(
   #|         if (!read) return 'unverified';
   #|         n += read;
   #|       }
-  #|       const raw = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(data);
+  #|       let raw;
+  #|       try { raw = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(data); }
+  #|       catch { return 'unverified'; }
   #|       const id = st => st.dev + ':' + st.ino;
   #|       const name = selectTarget(raw,id(staged),id(folder));
   #|       if (!name || name !== p.basename(name) || p.isAbsolute(name)) return 'unverified';

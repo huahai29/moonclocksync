@@ -115,6 +115,7 @@ test('pin both published interfaces in a clean checkout without Git history', t 
 
   mkdirSync(join(root, 'scripts'));
   const command = join(root, 'scripts/check-api.mjs');
+  copyFileSync(new URL('../scripts/is-main.mjs', import.meta.url), join(root, 'scripts/is-main.mjs'));
   copyFileSync(new URL('../scripts/check-api.mjs', import.meta.url), command);
   const run = () => spawnSync(process.execPath, [command], { cwd: root, encoding: 'utf8' });
   assert.equal(run().status, 0);

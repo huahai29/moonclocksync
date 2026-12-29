@@ -35,6 +35,14 @@ def run_cli(*args: object, status: int = 0) -> str:
     return result.stdout
 
 
+def binary_field(value: int | float) -> Fraction:
+    """Recover the represented binary64 for a numeric JSON measurement, never an index."""
+    # Shortest round-trip text may parse as an integer different
+    # from its stored value. Reject booleans and strings, even if float() accepts them.
+    assert type(value) in (int, float)
+    return Fraction(float(value))
+
+
 def assert_close(actual: float, expected: float, tol: float, label: str) -> None:
     diff = abs(actual - expected)
     if not math.isfinite(diff) or diff > tol:
@@ -194,13 +202,26 @@ def verify_piecewise_and_holdouts(work: Path) -> None:
     cfg_path = work / "curve-cfg.json"
     cfg_path.write_text(json.dumps({"window_count": 6, "local_end_rates": True}), encoding="utf-8")
 
+    # An input just below a mathematical boundary can multiply to an
+    # exact integer in binary64. Use rational bins, including this case.
+    xs = [i / 60 for i in range(61)]
+    assert Fraction(xs[10]) * 6 < 1 == xs[10] * 6
+    path = write_csv(work / "grid.csv", ["pulse_id", "device_time_s"], list(enumerate(xs)))
+    bins = [[] for _ in range(6)]
+    for x in xs:
+        bins[min(5, Fraction(x) * 6 // 1)].append(Fraction(x))
+    grid = json.loads(run_cli("align", path, path, work / "grid-out.csv", "--piecewise", "--config", cfg_path))
+    assert [k["device_time_s"] for k in grid["model"]["correction_knots"]] == [
+        float(median_exact(row)) for row in bins
+    ]
+
     # Independent piecewise knot calculation
     x0, y0, base_rate = exact_ols(pairs)
     first_t = pairs[0][1]
     span = pairs[-1][1] - first_t
     windows: list[tuple[list[Fraction], list[Fraction]]] = [([], []) for _ in range(6)]
     for _, d, r in pairs:
-        idx = min(5, int(float((d - first_t) / span) * 6.0))
+        idx = min(5, (d - first_t) * 6 // span)
         res = r - (y0 + (d - x0) * base_rate)
         windows[idx][0].append(d)
         windows[idx][1].append(res)
@@ -225,10 +246,11 @@ def verify_piecewise_and_holdouts(work: Path) -> None:
 
     report_json = work / "pw-report.json"
     report_json.write_text(json.dumps(pw_report), encoding="utf-8")
+    frames = [(i / 50, f"frame-{i}") for i in range(975, 10975)]
     probe_events = write_csv(
         work / "probe-events.csv",
         ["device_time_s", "event"],
-        [(-20.0, "before"), (120.5, "middle"), (270.0, "after")],
+        [(-20.0, "before"), (120.5, "middle"), (270.0, "after"), *frames],
     )
     applied_csv = work / "probe-applied.csv"
     run_cli("apply", report_json, probe_events, applied_csv)
@@ -245,6 +267,24 @@ def verify_piecewise_and_holdouts(work: Path) -> None:
     assert_close(applied_rows["before"], exp_before, 1e-10, "apply local start_rate")
     assert_close(applied_rows["middle"], exp_mid, 1e-10, "apply piecewise interior")
     assert_close(applied_rows["after"], exp_after, 1e-10, "apply local end_rate")
+
+    # Reconstruct the stored binary64 endpoints independently, then round
+    # once per 50 Hz frame. This catches even a one-ULP interpolation error.
+    model = pw_report["model"]
+    x, y, rate = (binary_field(model[k]) for k in ("device_origin_s", "reference_origin_s", "rate"))
+    nodes = []
+    for k in got_knots:
+        d = binary_field(k["device_time_s"])
+        image = y + (d - x) * rate + binary_field(k["correction_s"])
+        nodes.append((d, Fraction(float(image))))
+    segment = 0
+    for t, label in frames:
+        d = Fraction(t)
+        while nodes[segment + 1][0] < d:
+            segment += 1
+        (a, u), (b, v) = nodes[segment:segment + 2]
+        expected = float(u + (d - a) * (v - u) / (b - a))
+        assert applied_rows[label] == expected, (label, applied_rows[label], expected)
 
     # Independent four-fold holdout verification
     ver = json.loads(run_cli("verify", ref_path, dev_path))
@@ -460,12 +500,12 @@ def verify_saved_comparison(work: Path) -> None:
     diff = json.loads(run_cli("diff", *models, *checks))
     assert diff["previous"]["status"] == "exceeded" and diff["current"]["status"] == "passed"
     assert diff["newly_passed"] == diff["moved"] == diff["decisions_changed"] == len(events)
-    assert Fraction(diff["max_abs_shift_ms"]) == offset * 1000
+    assert binary_field(diff["max_abs_shift_ms"]) == offset * 1000
     assert len(diff["changes"]) == len(events) and not diff["truncated"]
     for i, change in enumerate(diff["changes"]):
         assert change["number"] == i + 1 and change["device_time_s"] == events[i][1]
-        assert Fraction(change["shift_ms"]) == -offset * 1000
-        assert Fraction(change["current_s"]) == events[i][1]
+        assert binary_field(change["shift_ms"]) == -offset * 1000
+        assert binary_field(change["current_s"]) == events[i][1]
 
 
 def verify_phase_and_search(work: Path) -> None:
@@ -622,7 +662,7 @@ def verify_numeric_boundaries(work: Path) -> None:
         report = json.loads(run_cli("align", ref, dev, work / f"fit-{sign}.csv"))
         fitted = report["model"]
         assert fitted["rate"] == rate
-        assert Fraction(fitted["reference_origin_s"]) - Fraction(fitted["device_origin_s"]) == y0 - x0
+        assert binary_field(fitted["reference_origin_s"]) - binary_field(fitted["device_origin_s"]) == y0 - x0
         model.write_text(json.dumps(report), encoding="utf-8")
         res = json.loads(run_cli("check-model", model, ref, dev, "--max-error-ms", 0))
         assert res["errors"]["max_ms"] == 0
@@ -842,7 +882,10 @@ def verify_sync_traces(work: Path) -> None:
     # Fraction(float(...)) models the actual binary64 inputs, including 5e-324.
     rate = Fraction(33.333) / 1_000_000
     jitter = Fraction(0.013) / 1000
-    for origin, x, t, budget in [(1e18, 0.2, -2.125, 5000), (-1e18, 0.2, 0.2, 0),
+    # Even an integer-looking time in the JSON is a shortest-roundtrip
+    # binary64 representation. Keep indices as ints but parse times as floats.
+    for origin, x, t, budget in [(-1.000000000000002e18, 0.2, 0.2, 5000),
+                                  (1e18, 0.2, -2.125, 5000), (-1e18, 0.2, 0.2, 0),
                                   (-0.1, 0.2, math.nextafter(0.2, 0), 1),
                                   (0, 0, 5e-324, 0), (0.2, 0.2, 7.1, 0)]:
         rows = [("R", "p", origin), ("C", "p", -0.7), ("C", "q", 0.1), ("B", "q", x)]
@@ -853,12 +896,12 @@ def verify_sync_traces(work: Path) -> None:
 
         def endpoint(path: list, lower: bool) -> Fraction:
             ref, query = (path[-1], path[0]) if lower else (path[0], path[-1])
-            assert ref["clock"] == "R" and query["clock"] == "B" and query["time_s"] == t
+            assert ref["clock"] == "R" and query["clock"] == "B" and float(query["time_s"]) == t
             for node in path:
                 if "mark_line" in node:
                     line = node["mark_line"]
-                    assert 2 <= line <= len(rows) + 1
-                    assert rows[line - 2] == (node["clock"], node["observed_pulse"], node["time_s"])
+                    assert type(line) is int and 2 <= line <= len(rows) + 1
+                    assert rows[line - 2] == (node["clock"], node["observed_pulse"], float(node["time_s"]))
                 elif "clock" in node:
                     assert node is query
             weight = Fraction(0)
@@ -869,9 +912,9 @@ def verify_sync_traces(work: Path) -> None:
                     weight += jitter
                 else:
                     assert a["clock"] == b["clock"]
-                    delta = Fraction(b["time_s"]) - Fraction(a["time_s"])
+                    delta = binary_field(b["time_s"]) - binary_field(a["time_s"])
                     weight += delta + (0 if a["clock"] == "R" else abs(delta) * rate)
-            return Fraction(ref["time_s"]) + (-weight if lower else weight)
+            return binary_field(ref["time_s"]) + (-weight if lower else weight)
 
         lo = endpoint(trace["lower_path"], True)
         hi = endpoint(trace["upper_path"], False)
@@ -879,12 +922,12 @@ def verify_sync_traces(work: Path) -> None:
         radius = 4 * jitter + rate * (Fraction(0.1) - Fraction(-0.7) + abs(Fraction(t) - Fraction(x)))
         assert (lo, hi) == (mid - radius, mid + radius)
         event, = trace["report"]["events"]
-        a, b = event["earliest_s"], event["latest_s"]
+        a, b = float(event["earliest_s"]), float(event["latest_s"])
         assert Fraction(a) <= lo < Fraction(math.nextafter(a, math.inf))
         assert Fraction(math.nextafter(b, -math.inf)) < hi <= Fraction(b)
-        assert event["aligned_time_s"] == float(mid)
+        assert float(event["aligned_time_s"]) == float(mid)
         exact = (abs(Fraction(float(mid)) - mid) + radius) * 1000
-        worst = event["worst_error_ms"]
+        worst = float(event["worst_error_ms"])
         assert Fraction(math.nextafter(worst, -math.inf)) < exact <= Fraction(worst)
         assert (event["status"] == "passed") == (exact <= budget)
 
@@ -894,7 +937,7 @@ def verify_joint_rounding(work: Path) -> None:
     times = [(i * 0.03125 + 0.1) for i in range(-40, 41)]
     events = write_csv(work / "sync-events.csv", ["id", "clock", "device_time_s"],
                        [(str(i), "B", t) for i, t in enumerate(times)])
-    for ref in (1e18, -1e18, 0.1, -0.1):
+    for ref in (1e18, -1e18, -1.000000000000002e18, 0.1, -0.1):
         marks = write_csv(work / "sync.csv", ["clock", "pulse_id", "device_time_s"],
                           [("R", "x", ref), ("C", "x", -0.7), ("C", "y", 0.1), ("B", "y", 0.2)])
         report = json.loads(run_cli("sync", "R", marks, events, "--max-rate-ppm", "36.125",
@@ -916,12 +959,12 @@ def verify_joint_rounding(work: Path) -> None:
             b = Fraction(times[int(row["id"])]) - Fraction(0.2)
             mid = Fraction(ref) + a + b
             radius = (a + abs(b)) * Fraction(36.125) / 1000000 + 4 * Fraction(0.05) / 1000
-            low, high = row["earliest_s"], row["latest_s"]
+            low, high = float(row["earliest_s"]), float(row["latest_s"])
             assert Fraction(low) <= mid - radius < Fraction(math.nextafter(low, math.inf))
             assert Fraction(math.nextafter(high, -math.inf)) < mid + radius <= Fraction(high)
-            assert row["aligned_time_s"] == float(mid)
+            assert float(row["aligned_time_s"]) == float(mid)
             exact = (abs(mid - Fraction(float(mid))) + radius) * 1000
-            worst = row["worst_error_ms"]
+            worst = float(row["worst_error_ms"])
             assert Fraction(math.nextafter(worst, -math.inf)) < exact <= Fraction(worst)
 
 
@@ -965,9 +1008,82 @@ def verify_rounding_and_inferred_edges(work: Path) -> None:
         assert device[2] == "device-edge-3"
 
 
+def verify_translation_and_edge_reports(work: Path) -> None:
+    """Exercise exact translations and keep matching slack out of diagnostics."""
+    header = ["pulse_id", "device_time_s"]
+
+    def pulse_file(name: str, points: list[int], step: Fraction, shift: int) -> Path:
+        pairs = [(f"p{i}", i * step + shift) for i in points]
+        assert all(Fraction(float(x)) == x for _, x in pairs)
+        return write_csv(work / name, header, [(p, float(x)) for p, x in pairs])
+
+    step = Fraction(1) + Fraction(1, 2**22)
+    train, independent = [0, 1, 2, 3], [5, 7, 9]
+    for n, shift in enumerate((10, 1_700_000_000, -1_700_000_000)):
+        report = json.loads(run_cli(
+            "align", pulse_file("r.csv", train, step, shift), pulse_file("d.csv", train, step, 0),
+            work / f"translated-{n}.csv", "--portable-output", "--strict", "--evidence",
+            pulse_file("rr.csv", independent, step, shift), pulse_file("dd.csv", independent, step, 0),
+            "--max-rate-ppm", 0, "--max-error-ms", 0,
+        ))
+        model = report["model"]
+        assert model["rate"] == 1
+        assert binary_field(model["reference_origin_s"]) - binary_field(model["device_origin_s"]) == shift
+        assert report["audit"]["check"]["errors"]["max_ms"] == 0
+
+    # Unlike the translation case, even-window midpoints may have
+    # unrepresentable reference images while every observed time is exact.
+    period = Fraction(1, 256)
+    for n, (points, options) in enumerate([(train, []), (list(range(97)), ["--piecewise"])]):
+        epoch = 1_700_000_000
+        slope = Fraction(16385, 16384)
+        reference = pulse_file("r.csv", points, period * slope, epoch)
+        device = pulse_file("d.csv", points, period, 0)
+        report = json.loads(run_cli(
+            "align", reference, device, work / f"affine-{n}.csv", "--portable-output", *options,
+        ))
+        model = report["model"]
+        assert binary_field(model["rate"]) == slope
+        assert binary_field(model["reference_origin_s"]) - slope * binary_field(model["device_origin_s"]) == epoch
+        assert bool(model["correction_knots"]) == bool(options)
+        replay = work / "affine.json"
+        replay.write_text(json.dumps(report), encoding="utf-8")
+        # Check both measured and unseen times, including both endpoints.
+        ids = list(range(-3, 106))
+        check = json.loads(run_cli(
+            "check-model", replay, pulse_file("rr.csv", ids, period * slope, epoch),
+            pulse_file("dd.csv", ids, period, 0), "--max-error-ms", 0,
+        ))
+        assert check["errors"]["max_ms"] == 0
+
+    for scale in (1, 2**26):
+        path = work / "translation.json"
+        path.write_text(json.dumps({
+            "rate": 1, "device_origin_s": 0, "reference_origin_s": scale,
+            "correction_knots": [{"device_time_s": i * scale, "correction_s": 0} for i in (0, 22)],
+        }), encoding="utf-8")
+        check = json.loads(run_cli(
+            "check-model", path, pulse_file("r.csv", [0, 15, 22], Fraction(scale), scale),
+            pulse_file("d.csv", [0, 15, 22], Fraction(scale), 0),
+            "--independent", "--strict", "--max-rate-ppm", 0, "--max-error-ms", 0,
+        ))
+        assert check["check"]["errors"]["max_ms"] == 0
+
+    anchors = write_csv(work / "boundary.csv", ["reference_pulse", "device_pulse"], [(1, 1), (3, 3)])
+    t = 1.0010000000005
+    measured = float((Fraction(t) - 1) * 1000)
+    dev = write_csv(work / "d.csv", ["device_time_s"], [(0,), (1,), (100000,)])
+    ref = write_csv(work / "r.csv", ["device_time_s"], [(0,), (t,), (100000,)])
+    edges = json.loads(run_cli("match-edges", ref, dev, anchors, 1))
+    assert edges["inferred_pairs"] == 1
+    assert edges["max_inferred_residual_ms"] == measured > edges["tolerance_ms"]
+    run_cli("match-edges", ref, dev, anchors, "2.5e-321", status=2)
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="moonclocksync-oracle-") as temp_dir:
         work = Path(temp_dir).resolve()  # Expand Windows 8.3 aliases before invoking the CLI.
+        verify_translation_and_edge_reports(work)
         verify_rounding_and_inferred_edges(work)
         verify_alignment_delivery(work)
         verify_smooth_gap(work)
@@ -990,7 +1106,7 @@ def main() -> None:
         verify_saved_comparison(work)
         verify_phase_and_search(work)
         verify_sessions_and_continuity(work)
-    print("Oracle checks passed: 162 remote conversions, global edge constraints, 324 joint rounding cases, 10 exact path endpoints, 6 boundary gap fits, 2 adjacent delivery budgets, extreme OLS, 65 exact relay intervals, exact offset ranking, binary64 limits, cancellation, edge boundaries, examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, marker grids, cyclic drift, saved-model differences, phase search, sessions and continuity.")
+    print("Oracle checks passed: 10000 ordinary frames, exact translations and 256 Hz drift, untrimmed residuals, 162 remote conversions, global edge constraints, 405 joint rounding cases, 12 exact path endpoints, 6 boundary gap fits, 2 adjacent delivery budgets, extreme OLS, 65 exact relay intervals, exact offset ranking, binary64 limits, cancellation, edge boundaries, examples, fixed model, epoch OLS, MAD screening, piecewise & local rates, 4-fold holdouts, edges, support, rational event bounds, marker grids, cyclic drift, saved-model differences, phase search, sessions and continuity.")
 
 
 if __name__ == "__main__":

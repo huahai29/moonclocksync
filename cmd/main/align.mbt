@@ -4,7 +4,7 @@ fn align(
   device : Array[@clock.Event],
   output : String,
   options : CommandOptions,
-  matching? : @clock.EdgeMatchReport,
+  matching? : Json,
 ) -> Json raise @clock.ClockError {
   let evidence = match options.evidence {
     Some(_) => Some(load_evidence(options))
@@ -14,13 +14,13 @@ fn align(
     reference,
     device,
     mode=options.mode,
-    options=options.calibration,
+    options=options.calibration(),
     policy?=options.strict,
     evidence?,
   )
   let fitted = result.calibration
   let report : Json = match matching {
-    Some(info) => { "matching": Json(info), "calibration": Json(fitted) }
+    Some(info) => { "matching": info, "calibration": Json(fitted) }
     None => Json(fitted)
   }
   if result.audit is Some(audit) {
@@ -40,14 +40,19 @@ fn match_edge_files(
   reference : String,
   device : String,
   anchors : String,
-  tolerance : String,
+  tolerance : Double,
   options : CommandOptions,
-) -> @clock.EdgeMatch raise @clock.ClockError {
-  @clock.match_edges_configured(
+) -> (@clock.EdgeMatch, Json) raise @clock.ClockError {
+  let (matched, extra) = @clock.match_edges_with_phase_checks(
     load_edges(reference),
     load_edges(device),
     load_anchors(anchors),
-    parse_number(tolerance, "tolerance_ms"),
+    tolerance,
     options.edge,
   )
+  let report = Json(matched.report)
+  if options.edge.max_rate_ppm is Some(_) && report is Object(fields) {
+    fields.set("additional_phase_alternatives", Json(extra))
+  }
+  (matched, report)
 }

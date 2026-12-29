@@ -48,6 +48,7 @@ node tests/readme-check.mjs
 node tests/demo-check.mjs
 node tests/help-check.mjs
 node tests/report-output.mjs
+node tests/large-receipt.mjs
 node tests/bundle-output.mjs
 node tests/staging-check.mjs
 python tests/oracle.py
@@ -59,6 +60,10 @@ node tests/consistency.check.mjs artifacts/consistency
 ## 接口与文档
 
 公开签名由 [API 兼容性检查](docs/API兼容性.md)核对。变更命令、参数或示例时同时更新 MoonBit 帮助目录，执行 `node tests/help-check.mjs --write`，再用 `node tests/help-check.mjs` 核对生成文档。维护入口见[工程结构](docs/工程结构.md)。
+
+## 检查发布内容
+
+从干净检出运行 `python tests/package_smoke.py`。该脚本执行 `moon package --frozen`，核对归档的完整路径集合、内容与文档链接，再由新项目使用归档中的库。新增示例数据或示例包时，在仓库根目录的 `.moonignore` 中逐个列出要发布的文件，复查打包清单。根包和 CLI 的 MoonBit 源文件、`docs/` 下的 Markdown 会按扩展名收录，请把临时源码、采集记录、笔记和交付目录放在工作区外。
 
 ## CI 依赖更新
 

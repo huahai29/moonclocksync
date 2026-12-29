@@ -19,6 +19,7 @@
     "edge_sweep.mbt": 0,
     "event_bounds.mbt": 0,
     "exact_clock.mbt": 0,
+    "exact_line.mbt": 0,
     "extrapolation.mbt": 0,
     "joint.mbt": 0,
     "joint_batch.mbt": 0,

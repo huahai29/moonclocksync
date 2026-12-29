@@ -53,7 +53,7 @@ extern "js" fn check_directory(
   #|   const split = windows ? /[\\/]+/ : /\/+/;
   #|   try {
   #|     if (!path) throw Error(output ? 'output path must not be empty' : 'expected a real directory');
-  #|     const name = p.basename(path);
+  #|     const name = p.parse(path).base;
   #|     if (output && (!name || name === '.' || name === '..' || path.endsWith('/') ||
   #|         (windows && (path.endsWith('\\') || !validName(name)))))
   #|       throw Error('expected an output filename');
@@ -330,22 +330,35 @@ extern "js" fn Stage::exclusive_copy(self : Stage) -> String =
 ///|
 extern "js" fn Stage::cleanup(self : Stage) -> String =
   #| s => {
-  #|   try {
-  #|     if (!s.folder || s.renamed) return '';
-  #|     try {
-  #|       try { s.closePayload(s); }
-  #|       finally { if (s.report) s.closePayload(s.report); }
-  #|     } finally { s.removeNote(); }
-  #|     for (const file of [s.report,s]) {
-  #|       if (!file?.identity) continue;
+  #|   if (!s.folder || s.renamed) return '';
+  #|   if (!s.folderStat) return 'staging directory identity unavailable';
+  #|   // A missing/damaged marker must not strand a verified payload.
+  #|   // Never remove a path whose identity cannot be checked.
+  #|   const errors = [];
+  #|   const attempt = action => {
+  #|     try { action(); }
+  #|     catch(e) { errors.push(e.message || e.code || 'I/O failure'); }
+  #|   };
+  #|   for (const file of [s.report,s]) {
+  #|     if (file) attempt(() => s.closePayload(file));
+  #|   }
+  #|   attempt(() => {
+  #|     try { s.removeNote(); }
+  #|     catch(e) { if (e.code !== 'ENOENT') throw e; }
+  #|   });
+  #|   for (const file of [s.report,s]) {
+  #|     if (!file?.identity) continue;
+  #|     attempt(() => {
   #|       s.checkFolder();
   #|       s.checkFile(file.source,file.identity);
   #|       s.fs.unlinkSync(file.source);
-  #|     }
+  #|     });
+  #|   }
+  #|   attempt(() => {
   #|     s.checkFolder();
   #|     s.fs.rmdirSync(s.folder);
-  #|     return '';
-  #|   } catch(e) { return e.message || e.code || 'I/O failure'; }
+  #|   });
+  #|   return errors.join(' / ');
   #| }
 
 ///|
@@ -364,7 +377,9 @@ extern "js" fn Stage::sync_parent(self : Stage) -> String =
 extern "js" fn Stage::close(self : Stage) -> String =
   #| s => {
   #|   try {
-  #|     if (s.directory !== null) s.fs.closeSync(s.directory);
+  #|     const fd = s.directory;
+  #|     s.directory = null;
+  #|     if (fd !== null) s.fs.closeSync(fd);
   #|     return '';
   #|   } catch(e) { return e.message || e.code || 'I/O failure'; }
   #| }

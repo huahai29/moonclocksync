@@ -39,6 +39,8 @@ pub fn match_edges(EdgeTrace, EdgeTrace, Array[PulseAnchor], Double) -> EdgeMatc
 
 pub fn match_edges_configured(EdgeTrace, EdgeTrace, Array[PulseAnchor], Double, EdgeMatchingOptions) -> EdgeMatch raise ClockError
 
+pub fn match_edges_with_phase_checks(EdgeTrace, EdgeTrace, Array[PulseAnchor], Double, EdgeMatchingOptions) -> (EdgeMatch, Array[PhaseAlternative]) raise ClockError
+
 pub fn plan_sync(Double, Double, Double, anchor_error_ms? : Double, model_margin_ms? : Double, max_consecutive_losses? : Int32, min_shared? : Int32, markers? : Int32) -> SyncPlan raise ClockError
 
 pub fn probe_edges(EdgeTrace, EdgeTrace, Double, min_shared? : Int32, anchor_error_ms? : Double, required? : Array[PulseAnchor]) -> PairingSearch raise ClockError

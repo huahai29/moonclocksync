@@ -1,7 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 const minimum = '1.0.0-rc3';
 const pinned = readFileSync(new URL('../.moonbit-version', import.meta.url), 'utf8').trim();
@@ -20,7 +19,7 @@ export function checkCompiler(output, exact = false) {
   return token;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta)) {
   try {
     const result = spawnSync('moonc', ['-v'], { encoding: 'utf8', shell: false });
     if (result.error || result.status !== 0) {

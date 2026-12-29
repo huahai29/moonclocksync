@@ -82,8 +82,36 @@ try {
       assert.equal(remaining.length, 1);
       assert.match(remaining[0], /^\.moonclocksync-/);
       if (name !== 'stage') assert(existsSync(join(container, remaining[0], name)));
+      if (name === 'owner' || name === 'report.json')
+        assert(!existsSync(join(container, remaining[0], 'timeline.csv')));
     }
   }
+
+  // Before the first successful stat we cannot prove ownership of even
+  // an empty folder. Preserve it, report the root error and do not trap.
+  const initial = join(dir, 'initial');
+  mkdirSync(initial);
+  const firstStat = run([...align, join(initial,'out')], 2, String.raw`
+    const fs = require('node:fs'), stat = fs.lstatSync;
+    fs.lstatSync = (p,...args) => {
+      if (/^\.moonclocksync-\w{6}$/.test(require('node:path').basename(p))) throw Error('stage stat failed');
+      return stat(p,...args);
+    };
+  `);
+  assert.match(firstStat.stderr, /stage stat failed/);
+  assert.doesNotMatch(firstStat.stderr, /not a function/);
+  assert.deepEqual(readdirSync(join(initial, readdirSync(initial)[0])), []);
+  const absentNote = run([...align, output], 2, `
+    const fs = require('node:fs'), join = require('node:path').join;
+    fs.linkSync = source => {
+      fs.unlinkSync(join(require('node:path').dirname(source),'owner'));
+      throw Error('simulated link failure');
+    };
+  `);
+  assert.match(absentNote.stderr, /simulated link failure/);
+  assert.deepEqual(inspect(), []);
+  assert.match(run(listing, 2, "require('node:fs').opendirSync = () => { throw { code:'EIO' }; };").stderr,
+    /EIO/);
 
   // Stop a real bundle before its marker is removed. A competing directory
   // must be compared to the private directory, not to timeline.csv.
@@ -208,6 +236,19 @@ try {
     name: basename(link), kind: 'symlink',
   });
 
+  const unknownType = `
+    const fs = require('node:fs'), open = fs.opendirSync;
+    fs.opendirSync = (...args) => {
+      const handle = open(...args), read = handle.readSync.bind(handle);
+      handle.readSync = () => {
+        const row = read();
+        return row && { name:row.name, isDirectory:()=>false, isSymbolicLink:()=>false, isFile:()=>false };
+      };
+      return handle;
+    };
+  `;
+  const kinds = hook => inspect(hook).map(({name, kind}) => [name,kind]);
+  assert.deepEqual(kinds(unknownType), kinds());
   // Untrusted records may not select any arbitrary path or PID.
   const noProbe = `process.kill = () => process.exit(75);
     const fs = require('node:fs'), stat = fs.lstatSync;
@@ -223,7 +264,7 @@ try {
     assert.deepEqual(detail(name, noProbe), { state: 'unverified' });
   }
   writeFileSync(marker, Buffer.of(255, 254));
-  assert.deepEqual(detail(name, noProbe), { state: 'unavailable' });
+  assert.deepEqual(detail(name, noProbe), { state: 'unverified' });
   writeFileSync(marker, original);
   const alias = join(dir,'marker-link');
   linkSync(marker, alias);

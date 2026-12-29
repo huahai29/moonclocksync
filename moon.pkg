@@ -1,5 +1,6 @@
 import {
   "moonbitlang/core/hashset",
+  "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/priority_queue",
   "moonbitlang/core/bigint",
   "moonbitlang/core/math",

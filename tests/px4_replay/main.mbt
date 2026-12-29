@@ -28,9 +28,15 @@ fn decode(text : String) -> (Array[@clock.Event], Array[@clock.Event]) raise {
   for i in 1..<lines.length() {
     let fields = lines[i].split(",").collect()
     assert_eq(fields.length(), header.length())
-    let boot = @string.parse_int64(fields[0]) + @string.parse_int64(fields[19])
+    let stamp = @string.parse_int64(fields[0])
+    let relative = @string.parse_int64(fields[19])
+    // Reject invalid raw boot times before adding the signed correction.
+    assert_true(
+      stamp >= 0L && relative >= -stamp && relative <= @int64.MAX_VALUE - stamp,
+    )
+    let boot = stamp + relative
     let utc = @string.parse_int64(fields[1])
-    assert_true(boot >= 0L && utc > 0L)
+    assert_true(utc > 0L)
     if i == 1 {
       first_boot = boot
       first_utc = utc

@@ -2,6 +2,8 @@
 test "read saved clock diagnostics and explain one-based ordinary events" {
   let m = audit_identity()
   let a = audit_points([0, 1, 2])
+  let only_markers = read_audit_source(Json(m)).audit(a, a, a, gap_policy())
+  assert_true(fails_clock_error(() => ignore(only_markers.explain(1))))
   let rows = [measure(1.5), a[0], measure(0.25)]
   let result = read_audit_source(Json(m)).audit(a, a, rows, gap_policy())
   assert_eq(result.explain(1).device_time_s, 1.5)
@@ -376,4 +378,37 @@ test "do not assign orphaned history or one session's evidence to a different se
     ],
   })
   assert_true(valid.contains("a"))
+}
+
+///|
+test "historical break counts use nonnegative Int32 independently of bin size limits" {
+  let model : Json = {
+    "device_origin_s": 0,
+    "reference_origin_s": 0,
+    "rate": 1,
+  }
+  for count in [100001, 2147483647] {
+    let raw = read_audit_source({
+      "model": model,
+      "continuity": { "breaks": Json(count) },
+    })
+    let previous = read_audit_source({
+      "model": model,
+      "reported_training_breaks": Json(count),
+    })
+    assert_eq(raw.reported_breaks, Some(count))
+    assert_eq(previous.reported_breaks, raw.reported_breaks)
+  }
+  for count in [-1.0, 0.5, 2147483648.0] {
+    assert_true(
+      fails_clock_error(() => {
+        ignore(
+          read_audit_source({
+            "model": model,
+            "reported_training_breaks": Json(count),
+          }),
+        )
+      }),
+    )
+  }
 }

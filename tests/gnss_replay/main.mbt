@@ -9,11 +9,23 @@ extern "js" fn snapshot(path : String, digest : String) -> String =
   #| }
 
 ///|
+// Keep the original integer precision and reject a recording whose
+// elapsed time or bias change exceeds our signed nanosecond range.
+fn difference(a : Int64, b : Int64) -> Int64 raise {
+  if b > 0L {
+    assert_true(a >= @int64.MIN_VALUE + b)
+  } else if b < 0L {
+    assert_true(a <= @int64.MAX_VALUE + b)
+  }
+  a - b
+}
+
+///|
 // Android GnssClock: estimated GPS = TimeNanos - FullBiasNanos - BiasNanos.
 // Cancel the GPS epoch in Int64 before applying fractional nanoseconds.
 // All satellite rows at a single hardware epoch must agree on the clock.
 fn decode(text : String) -> (Array[@clock.Event], Array[@clock.Event]) raise {
-  let device = []
+  let device : Array[@clock.Event] = []
   let reference : Array[@clock.Event] = []
   let mut origin = 0L
   let mut full0 = 0L
@@ -24,6 +36,7 @@ fn decode(text : String) -> (Array[@clock.Event], Array[@clock.Event]) raise {
   for line in text.split("\n") {
     if line.has_prefix("# Raw,") {
       let fields = line.split(",").collect()
+      assert_true(fields.length() > 10)
       assert_eq(fields[2], "TimeNanos")
       assert_eq(fields[5], "FullBiasNanos")
       assert_eq(fields[6], "BiasNanos")
@@ -54,11 +67,17 @@ fn decode(text : String) -> (Array[@clock.Event], Array[@clock.Event]) raise {
       bias0 = bias
       segment = fields[10].to_owned()
     }
-    let t = (d - origin).to_double() / 1.0e9
-    let r = ((d - origin - (full - full0)).to_double() - (bias - bias0)) / 1.0e9
+    let elapsed = difference(d, origin)
+    let corrected = difference(elapsed, difference(full, full0))
+    let t = elapsed.to_double() / 1.0e9
+    let r = (corrected.to_double() - (bias - bias0)) / 1.0e9
+    assert_true(t.is_finite() && r.is_finite())
     let pulse_id = (device.length() + 1).to_string()
     if reference.length() > 0 {
-      assert_true(r > reference[reference.length() - 1].time_s)
+      assert_true(
+        t > device[device.length() - 1].time_s &&
+        r > reference[reference.length() - 1].time_s,
+      )
     }
     reference.push(@clock.Event::new(r, pulse_id~))
     device.push(@clock.Event::new(t, pulse_id~))

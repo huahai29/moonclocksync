@@ -48,11 +48,15 @@ fn convert(
 | 有独立验收标记 | `Calibration::audit`、`AuditSource::audit` | 先验收再导出，见[严格验收示例](../examples/audit/main.mbt) |
 | 导出时间轴 | `timeline_csv`、`timeline_chunks` | 传入参考日志、设备日志和已选模型。单独调用导出函数不会替你执行独立验收 |
 
+### 复核周期错位
+
+对等间隔无编号脉冲，传入与 `match_edges_configured` 相同的五个参数，调用 `match_edges_with_phase_checks(reference, device, anchors, tolerance_ms, options)`。返回的第一项为原来的 `EdgeMatch`，第二项为 `Array[PhaseAlternative]`。只有提供 `options.max_rate_ppm` 时，第二项才可能包含首末直线超速、考虑每点测量误差后仍可能成立的相邻周期。原有匹配函数的结果类型和判据不变。两份列表都为空也无法证明唯一，短序列可用 `probe_edges` 另行核对。
+
 ## 分块读写
 
 `read_log_chunks`、`read_edge_log_chunks`、`read_pulse_anchors_chunks` 和 `read_session_log_chunks` 接收返回 `String?` 的回调。可抛出 `ClockError`。调用方按 Unicode 字符边界提供解码后的文本，`Some("")` 表示空块，`None` 表示文件结束。允许在引号、转义引号和 CRLF 中间分块。多个块共享同一组行数、列数和总长度限制。
 
-`timeline_chunks` 在返回前完成校验并确定输出顺序。单会话有序或严格倒序时直接归并，其他输入先排索引，多会话保留完整排序。之后逐次取出包含完整记录的字符串，直接拼接即可，不要再加换行。迭代器只能消费一次。`align_session_chunks` 返回报告与可选迭代器，严格验收未通过时结果为 `None`。详见[可运行的分块与批量示例](../examples/stream/main.mbt)。
+`timeline_chunks` 在返回前完成校验并确定输出顺序。单会话有序或严格倒序时直接归并，其他输入先排索引，多会话保留完整排序。排序、输入快照和投影仍占用与事件数相关的内存。之后逐次取出包含完整记录的字符串，直接拼接即可，不要再加换行。迭代器只能消费一次。`align_session_chunks` 返回报告与可选迭代器，严格验收未通过时结果为 `None`。详见[可运行的分块与批量示例](../examples/stream/main.mbt)。
 
 ## 判断跨设备响应时间
 

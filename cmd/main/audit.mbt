@@ -48,7 +48,7 @@ fn run_sessions(
     load_sessions(reference),
     load_sessions(device),
     mode=options.mode,
-    options=options.calibration,
+    options=options.calibration(),
     policy?=options.strict,
     evidence?,
   )

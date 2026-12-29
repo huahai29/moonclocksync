@@ -33,6 +33,27 @@ def check_document_links(package, names):
     print(f"Verified {checked} local Markdown links in the package")
 
 
+def check_distribution(names):
+    """A loose ignore rule must not ship a user's CSV, report or local bundle."""
+    required = {
+        "LICENSE", "moon.mod", "moon.pkg", "README.md", "pkg.generated.mbti",
+        "CHANGELOG.md", "CONTRIBUTING.md", "ROADMAP.md", "THIRD_PARTY_NOTICES.md",
+        "cmd/main/moon.pkg", "cmd/main/pkg.generated.mbti",
+    }
+    for pattern in ("*.mbt", "cmd/main/*.mbt", "docs/*.md"):
+        required.update(path.relative_to(ROOT).as_posix() for path in ROOT.glob(pattern) if path.is_file())
+    # Example data and entry points are individually opted in. A new fixture
+    # should be reviewed, never inferred from all CSV files in a directory.
+    for line in (ROOT / ".moonignore").read_text(encoding="utf8").splitlines():
+        if line.startswith("!/examples/") and not line.endswith("/"):
+            required.add(line[2:])
+    actual = set(names)
+    if actual != required:
+        raise ValueError(f"Unexpected distribution contents: extra={sorted(actual - required)}, "
+                         f"missing={sorted(required - actual)}")
+    print(f"Verified {len(actual)} distribution entries")
+
+
 def main():
     module = (ROOT / "moon.mod").read_text(encoding="utf8")
     version = re.search(r'version\s*=\s*"([^"]+)"', module)[1]
@@ -44,6 +65,7 @@ def main():
         consumer = workspace / "consumer"
         with ZipFile(archive) as package:
             names = package.namelist()
+            check_distribution(names)
             assert len(set(names)) == len(names) and package.testzip() is None
             for name in names:
                 parts = PurePosixPath(name).parts

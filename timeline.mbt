@@ -279,11 +279,18 @@ fn write_csv_text(out : StringBuilder, value : String) -> Unit {
     return
   }
   out.write_char('"')
-  for ch in value {
-    if ch == '"' {
-      out.write_char('"')
+  // Only split at ASCII quotes, never between two surrogate code units.
+  let escaped = CsvFragments::new()
+  let mut start = 0
+  for i in 0..<value.length() {
+    if value[i] == '"' {
+      // Copy the original quote with its prefix and duplicate it.
+      escaped.push(value[start:i + 1])
+      escaped.push("\"")
+      start = i + 1
     }
-    out.write_char(ch)
   }
+  escaped.push(value[start:])
+  out.write_string(escaped.take())
   out.write_char('"')
 }

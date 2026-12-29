@@ -142,17 +142,41 @@ fn interpolate_segment(
   if start_x == start_y && end_x == end_y {
     return x
   }
-  // Anchor at the end nearer zero so the two terms add with the same
-  // sign. A segment crossing zero cannot do this. Extreme scale ratios
-  // can also underflow the interpolation fraction before multiplication.
-  let span = end_y - start_y
-  if start_y > 0.0 && start_y * 1.0e290 >= span {
-    let fraction = (x - start_x) / (end_x - start_x)
-    return (start_y + fraction * span).min(end_y)
+  // Equal rounded spans can hide distinct slopes. Check their tails
+  // before dispatching an exact translation to the affine fast path.
+  let width = end_x - start_x
+  let height = end_y - start_y
+  let width_tail = sum_tail(end_x, -start_x, width)
+  let height_tail = sum_tail(end_y, -start_y, height)
+  if width.is_finite() && width == height && width_tail == height_tail {
+    return map_clock(x, start_x, start_y, 1.0)
   }
-  if end_y < 0.0 && -end_y * 1.0e290 >= span {
-    let fraction = (end_x - x) / (end_x - start_x)
-    return (end_y - fraction * span).max(start_y)
+  // Compensate both differences, the product and the division. These
+  // bounds keep the product in [1e-160, 1e160] and its quotient normal.
+  let dx = x - start_x
+  if dx >= 1.0e-80 && width <= 1.0e80 && height >= 1.0e-80 && height <= 1.0e80 {
+    let product = dx * height
+    let dy = product / width
+    let back = dy * width
+    let result = start_y + dy
+    let numerator_tail = product_tail(dx, height, product) +
+      sum_tail(x, -start_x, dx) * height +
+      dx * height_tail
+    let remainder = product -
+      back +
+      numerator_tail -
+      product_tail(dy, width, back) -
+      dy * width_tail
+    let tail = remainder / width + sum_tail(start_y, dy, result)
+    // The omitted products of tails and the rounding of first-order
+    // corrections are O(eps^2). Replay exactly near rounding boundaries.
+    let error = dy.max(start_y.abs()) *
+      (128.0 * DOUBLE_EPSILON * DOUBLE_EPSILON)
+    let lo = result + (tail - error)
+    let hi = result + (tail + error)
+    if lo == hi {
+      return lo
+    }
   }
   let bits = clock_precision(x)
     .max(clock_precision(start_x))

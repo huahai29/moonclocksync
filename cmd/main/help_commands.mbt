@@ -163,7 +163,7 @@ fn edge_commands() -> Array[HelpCommand] {
       "在可信锚点之间匹配无编号脉冲",
       "REFERENCE.csv DEVICE.csv ANCHORS.csv TOLERANCE_MS",
       edge_files,
-      "锚点用从 1 开始的脉冲序号。容差用毫秒。细化或外推需提供 --max-rate-ppm。请保留有歧义的读数供复查。",
+      "锚点用从 1 开始的脉冲序号。容差用毫秒。细化或外推需提供 --max-rate-ppm。两类候选移相仅供复核，不改变配对。",
       options=edges,
     ),
     command_help(
@@ -224,8 +224,8 @@ fn model_commands() -> Array[HelpCommand] {
         "examples/nominal-model.json", "examples/check-reference.csv", "examples/check-device.csv",
         "--max-error-ms", "3",
       ],
-      "未给预算时只报告误差。给定 --max-error-ms 时超限返回 3。其余验收参数需同时启用 --strict 和预算。",
-      options=["--max-error-ms E", "--strict"] + checks,
+      "未给预算时只报告误差。给定 --max-error-ms 时超限返回 3。其余验收参数需同时启用 --strict 和预算。严格模式下用 --session ID 选择多会话报告中的一段。",
+      options=["--max-error-ms E", "--strict", "--session ID"] + checks,
       codes=[0, 2, 3, 4],
     ),
     command_help(

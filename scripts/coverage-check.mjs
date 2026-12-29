@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 export function summarizeCoverage(report, expected, budget) {
   if (!Array.isArray(report?.source_files) || !report.source_files.length) {
@@ -54,7 +55,7 @@ export function summarizeCoverage(report, expected, budget) {
   };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta)) {
   try {
     const root = fileURLToPath(new URL('../', import.meta.url));
     const expected = readdirSync(root).filter(

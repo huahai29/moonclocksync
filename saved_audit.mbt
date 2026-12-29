@@ -16,7 +16,7 @@ fn break_count(value : Json?, field : String) -> Int32? raise ClockError {
   match value {
     None => None
     Some(Object(info)) if info.get("breaks") is Some(count) =>
-      Some(json_count(count, field))
+      Some(json_count(count, field, limit=2_147_483_647))
     _ => raise InvalidInput(field, "Expected a nonnegative break count")
   }
 }
@@ -77,7 +77,8 @@ fn training_history(
   )
   let previous = match fields.get("reported_training_breaks") {
     None => None
-    Some(n) => Some(json_count(n, "reported_training_breaks"))
+    Some(n) =>
+      Some(json_count(n, "reported_training_breaks", limit=2_147_483_647))
   }
   let count = combine_breaks(raw, combine_breaks(strict, previous))
   (count, needs_training_check(fields.get("reasons"), count.unwrap_or(0) > 0))
@@ -205,6 +206,9 @@ pub fn AuditedEvents::explain(
   self : AuditedEvents,
   number : Int32,
 ) -> EventAssessment raise ClockError {
+  guard !self.events.is_empty() else {
+    raise InvalidInput("event", "No ordinary events are available to explain")
+  }
   guard number >= 1 && number <= self.events.length() else {
     raise InvalidInput(
       "event",

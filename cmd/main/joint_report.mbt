@@ -1,5 +1,7 @@
 ///|
-fn run_sync(options : CommandOptions) -> String raise @clock.ClockError {
+fn prepare_sync(
+  options : CommandOptions,
+) -> (() -> String raise @clock.ClockError) raise @clock.ClockError {
   let paths = options.paths
   guard (paths.length() == 3 || paths.length() == 4) &&
     options.probe is Some(policy) &&
@@ -22,40 +24,42 @@ fn run_sync(options : CommandOptions) -> String raise @clock.ClockError {
   guard !(options.summary && options.html) else {
     raise @clock.InvalidInput("sync", "Choose either --summary or --html")
   }
-  let marks = read_text(paths[1])
-  let result = if options.summary {
-    let config = @clock.SyncPolicy::new(
-      paths[0],
-      max_rate_ppm=ppm,
-      max_error_ms=limit,
-      anchor_error_ms=policy.anchor_error_ms,
-    )
-    read_chunks(
-      paths[2],
-      next => config.align_chunks(marks, next),
-      limit_mib=128,
-    )
-  } else {
-    @clock.sync_clocks_csv(
-      marks,
-      read_text(paths[2]),
-      paths[0],
-      ppm,
-      limit,
-      anchor_error_ms=policy.anchor_error_ms,
-    )
+  () => {
+    let marks = read_text(paths[1])
+    let result = if options.summary {
+      let config = @clock.SyncPolicy::new(
+        paths[0],
+        max_rate_ppm=ppm,
+        max_error_ms=limit,
+        anchor_error_ms=policy.anchor_error_ms,
+      )
+      read_chunks(
+        paths[2],
+        next => config.align_chunks(marks, next),
+        limit_mib=128,
+      )
+    } else {
+      @clock.sync_clocks_csv(
+        marks,
+        read_text(paths[2]),
+        paths[0],
+        ppm,
+        limit,
+        anchor_error_ms=policy.anchor_error_ms,
+      )
+    }
+    let ok = gate_passed(result.status)
+    if options.html {
+      return joint_html(result, marks)
+    }
+    let data = if options.summary { sync_summary(result) } else { Json(result) }
+    let report = if ok && paths.length() == 4 {
+      publish_csv(paths[3], result.timeline_chunks(), options, data)
+    } else {
+      data
+    }
+    render_report(report, options)
   }
-  let ok = gate_passed(result.status)
-  if options.html {
-    return joint_html(result, marks)
-  }
-  let data = if options.summary { sync_summary(result) } else { Json(result) }
-  let report = if ok && paths.length() == 4 {
-    publish_csv(paths[3], result.timeline_chunks(), options, data)
-  } else {
-    data
-  }
-  with_generator(report).stringify(indent=2)
 }
 
 ///|

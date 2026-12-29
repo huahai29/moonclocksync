@@ -8,6 +8,7 @@ extern "js" fn staging_names(
 ) -> FixedArray[String] =
   #| (directory, prefix, limit) => {
   #|   const fs = process.getBuiltinModule('node:fs');
+  #|   const p = process.getBuiltinModule('node:path');
   #|   try {
   #|     if (directory.error) throw Error(directory.error);
   #|     const {base,fd} = directory.openParent();
@@ -18,7 +19,14 @@ extern "js" fn staging_names(
   #|         directory.checkParent();
   #|         for (let entry; (entry = dir.readSync()) !== null;) {
   #|           if (!entry.name.startsWith(prefix)) continue;
-  #|           const kind = entry.isDirectory() ? 'd' : entry.isSymbolicLink() ? 'l' : 'f';
+  #|           // Some filesystems return an unknown type. Only inspect
+  #|           // the entry itself; never follow a link to its destination.
+  #|           let type = entry;
+  #|           if (!type.isDirectory() && !type.isSymbolicLink() && !type.isFile?.()) {
+  #|             directory.checkParent();
+  #|             type = fs.lstatSync(p.join(base,entry.name), {throwIfNoEntry:false});
+  #|           }
+  #|           const kind = type?.isDirectory() ? 'd' : type?.isSymbolicLink() ? 'l' : 'f';
   #|           result.push(kind + entry.name);
   #|           if (result.length > limit) break;
   #|         }
@@ -26,14 +34,14 @@ extern "js" fn staging_names(
   #|       directory.checkParent();
   #|       return result;
   #|     } finally { if (fd !== null) fs.closeSync(fd); }
-  #|   } catch(e) { return ['!' + e.message]; }
+  #|   } catch(e) { return ['!' + (e.message || e.code || 'I/O failure')]; }
   #| }
 
 ///|
 extern "js" fn inspection_error(directory : CheckedDirectory) -> String =
   #| directory => {
   #|   try { directory.checkParent(); return ''; }
-  #|   catch(e) { return e.message || 'directory replaced'; }
+  #|   catch(e) { return e.message || e.code || 'directory replaced'; }
   #| }
 
 ///|

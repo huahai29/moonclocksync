@@ -202,3 +202,247 @@ test "1024 mirrored outer windows keep competitors beyond the horizon" {
     }
   }
 }
+
+///|
+// Either interior reading fits y = x + 0.0008, including the anchor
+// errors. The witness works in both directions and for both clock drifts.
+test "noisy trusted endpoints do not hide a second admissible pulse" {
+  for refine in [false, true] {
+    let options = {
+      ..EdgeMatchingOptions::default(),
+      max_rate_ppm: Some(10),
+      refine,
+    }
+    for sign in [1.0, -1.0] {
+      let end = 10.0 + sign * 0.0016
+      let center = 5.0 + sign * 0.0008
+      let other = 5.0 + sign * 0.0014
+      for dev_duel in [false, true] {
+        let rs = if dev_duel {
+          [0.0, center, end]
+        } else {
+          [0.0, center.min(other), center.max(other), end]
+        }
+        let shifted = 5.0 - sign * 0.0006
+        let ds = if dev_duel {
+          [0.0, shifted.min(5), shifted.max(5), 10]
+        } else {
+          [0.0, 5, 10]
+        }
+        let result = match_edges_configured(
+          EdgeTrace::from_pulse_times(rs),
+          EdgeTrace::from_pulse_times(ds),
+          [
+            { reference_pulse: 1, device_pulse: 1, },
+            { reference_pulse: rs.length(), device_pulse: ds.length(), },
+          ],
+          1,
+          options,
+        )
+        assert_eq(result.report.inferred_pairs, 0)
+        assert_eq(result.report.reference.ambiguous, rs.length() - 2)
+        assert_eq(result.report.device.ambiguous, ds.length() - 2)
+        assert_eq(result.report.max_inferred_residual_ms, None)
+      }
+      let sole = match_edges_configured(
+        EdgeTrace::from_pulse_times([0, other, end]),
+        EdgeTrace::from_pulse_times([0, 5, 10]),
+        [
+          { reference_pulse: 1, device_pulse: 1, },
+          { reference_pulse: 3, device_pulse: 3, },
+        ],
+        1,
+        options,
+      )
+      assert_eq(sole.report.inferred_pairs, 1)
+      assert_eq(sole.device[1].pulse_id, "edge-2")
+    }
+  }
+}
+
+///|
+test "a chord boundary still admits two noisy readings within the two-endpoint bound" {
+  let tick = 1.0 / 4096.0
+  for sign in [-1.0, 1.0] {
+    let end = 8.0 + sign * 6.0 * tick
+    let chord = 4.0 + sign * 3.0 * tick
+    // One point lies on the chord, one exactly one full tolerance away.
+    // At the farther point the old single-error cone stops too soon.
+    let other = chord + sign * 4.0 * tick
+    let matched = match_edges_configured(
+      EdgeTrace::from_pulse_times([0, chord.min(other), chord.max(other), end]),
+      EdgeTrace::from_pulse_times([0, 4, 8]),
+      [
+        { reference_pulse: 1, device_pulse: 1, },
+        { reference_pulse: 4, device_pulse: 3, },
+      ],
+      tick * 4000,
+      { ..EdgeMatchingOptions::default(), max_rate_ppm: Some(1), },
+    )
+    assert_eq(matched.report.inferred_pairs, 0)
+    assert_eq(matched.report.device.ambiguous, 1)
+  }
+}
+
+///|
+test "noisy exterior anchors preserve competitors on both sides" {
+  for refine in [false, true] {
+    let opts = { max_rate_ppm: Some(10), extrapolate_s: 6, refine, }
+    for sign in [-1.0, 1.0] {
+      let mut rs = [-5.00115, -5.0003, 0.0, 10.0006]
+      let mut ds = [-5.0, 0.0, 10.0]
+      let after = sign < 0
+      if after {
+        rs = rs.map(t => -t)
+        ds = ds.map(t => -t)
+        rs.rev_in_place()
+        ds.rev_in_place()
+      }
+      for sole in [false, true] {
+        let times = if sole { rs.filter(t => t.abs() != 5.0003) } else { rs }
+        let r = if after { 1 } else { times.length() - 1 }
+        let d = if after { 1 } else { 2 }
+        let result = match_edges_configured(
+          EdgeTrace::from_pulse_times(times),
+          EdgeTrace::from_pulse_times(ds),
+          [
+            { reference_pulse: r, device_pulse: d, },
+            { reference_pulse: r + 1, device_pulse: d + 1, },
+          ],
+          1,
+          opts,
+        )
+        assert_eq(result.report.extrapolated_pairs, if sole { 1 } else { 0 })
+        assert_eq(result.report.device.ambiguous, if sole { 0 } else { 1 })
+      }
+    }
+  }
+}
+
+///|
+test "outer sweep counts a rounded competitor beyond a very wide tolerance" {
+  let r = -4.3347146413441024e17
+  let d = 1.9815838360430182e17
+  let result = match_edges_configured(
+    EdgeTrace::from_pulse_times([r - 2048, r, r + 1280, 5.665285358655915e17]),
+    EdgeTrace::from_pulse_times([d - 2048, d, d + 1280]),
+    [
+      { reference_pulse: 1, device_pulse: 1, },
+      { reference_pulse: 2, device_pulse: 2, },
+    ],
+    1.0e21,
+    { max_rate_ppm: Some(250000), extrapolate_s: 1800, refine: false, },
+  )
+  assert_eq(result.report.inferred_pairs, 0)
+  assert_eq(result.report.device.ambiguous, 1)
+}
+
+///|
+test "shifted phase can be exact even when the endpoint differences overflow" {
+  let tick = 0x7fb0000000000000UL.reinterpret_as_double()
+  let a = MatchSide::new([-13.0 * tick, -10.0 * tick, 0, 10.0 * tick])
+  let b = MatchSide::new([-10.0 * tick, 0, 10.0 * tick, 13.0 * tick])
+  for i in 0..<4 {
+    set_pair(a, b, i, i)
+  }
+  for rate in [None, Some(0.00001)] {
+    let result = adjacent_phases(a, b, 0.001, rate)
+    assert_eq(result.length(), 1)
+    assert_eq(result[0].reference_shift, 1)
+    assert_eq(result[0].max_residual_ms, 0.0)
+  }
+}
+
+///|
+test "rate conversion and relative allowance stay inside physical bounds" {
+  let opts = EdgeMatchingOptions::default()
+  assert_true(
+    fails_clock_error(() => {
+      ignore(EdgePolicy::new(1, { ..opts, max_rate_ppm: Some(3.0e-318), }))
+    }),
+  )
+  let high = 999999.9999999999
+  let policy = EdgePolicy::new(1, { ..opts, max_rate_ppm: Some(high), })
+  assert_eq(policy.joint_limits(high).0, high)
+}
+
+///|
+test "noisy phase alternatives never weaken observed-slope reports or change IDs" {
+  let opts = { ..EdgeMatchingOptions::default(), max_rate_ppm: Some(10.0), }
+  let device = EdgeTrace::from_pulse_times([0, 1, 2])
+  let anchors : Array[PulseAnchor] = Array::makei(3, i => {
+    reference_pulse: i + 1,
+    device_pulse: i + 1,
+  })
+  let reference = EdgeTrace::from_pulse_times([0, 1, 2, 3.001])
+  let (result, extra) = match_edges_with_phase_checks(
+    reference, device, anchors, 1, opts,
+  )
+  assert_eq(
+    Json(result.report),
+    Json(match_edges_configured(reference, device, anchors, 1, opts).report),
+  )
+  assert_true(result.report.phase_alternatives.is_empty())
+  assert_eq(extra.length(), 1)
+  assert_eq(extra[0].reference_shift, 1)
+  assert_true((extra[0].max_residual_ms - 0.5).abs() < 1.0e-10)
+  let (free, more) = match_edges_with_phase_checks(
+    reference,
+    device,
+    anchors,
+    1,
+    EdgeMatchingOptions::default(),
+  )
+  assert_eq(free.report.phase_alternatives.length(), 1)
+  assert_true(more.is_empty())
+  // The middle of this alternative lies exactly on its chord but its
+  // endpoint difference alone exceeds both measurement budgets.
+  let r = EdgeTrace::from_pulse_times([0.0, 1, 2.0015, 3.003])
+  let (_, impossible) = match_edges_with_phase_checks(
+    r, device, anchors, 1, opts,
+  )
+  assert_true(impossible.is_empty())
+}
+
+///|
+test "phase slack respects both rounding caps even near double max" {
+  let big = 0x7fefffffffffffffUL.reinterpret_as_double()
+  let near_one = (1.0.reinterpret_as_uint64() - 1UL).reinterpret_as_double()
+  assert_true(phase_rate_allowed((0, 0), (1, big), near_one))
+  assert_false(phase_rate_allowed((0, 0), (1, big), 0.99999999999999))
+  assert_false(phase_rate_allowed((0, 0), (1.0 + 1.0e-12, 1.0), 1.0e-20))
+  assert_true(phase_rate_allowed((0, 0), (1.0 + 0.00001, 1.0), 0.00001))
+  // An accepted residual may still be impossible to express in milliseconds.
+  let q = 0x7fe0000000000000UL.reinterpret_as_double()
+  let t = big / 1000.0
+  let rs = MatchSide::new([-q, 0.0, 0.5 * q + t * (1.0 + 1.0e-13), q])
+  let ds = MatchSide::new([0, 0.5 * q, q])
+  for i in 0..<3 {
+    set_pair(rs, ds, i, i)
+  }
+  assert_true(fails_clock_error(() => ignore(adjacent_phases(rs, ds, t, None))))
+}
+
+///|
+test "a midpoint on a trusted chord survives the joint rounding margin" {
+  let d = EdgeTrace::from_pulse_times([0, 5, 10])
+  let ends : Array[PulseAnchor] = [
+    { reference_pulse: 1, device_pulse: 1, },
+    { reference_pulse: 3, device_pulse: 3, },
+  ]
+  let opts = { ..EdgeMatchingOptions::default(), max_rate_ppm: Some(250000), }
+  for sign in [-1.0, 1.0] {
+    let x = 10.0 + sign * 2.5 * (1.0 + 5.0e-10)
+    let r = EdgeTrace::from_pulse_times([0, x / 2, x])
+    let result = match_edges_configured(r, d, ends, 1.0e-9, opts)
+    assert_eq(result.report.inferred_pairs, 1)
+    assert_eq(result.report.max_inferred_residual_ms, Some(0.0))
+    let invalid = 10.0 + sign * 2.5 * (1.0 + 2.0e-9)
+    assert_true(
+      fails_clock_error(() => {
+        let bad = EdgeTrace::from_pulse_times([0, invalid / 2, invalid])
+        ignore(match_edges_configured(bad, d, ends, 1.0e-9, opts))
+      }),
+    )
+  }
+}

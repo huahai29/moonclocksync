@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readBaseline, regressions, summarize } from '../scripts/benchmark.mjs';
+import { linkSync, mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { benchmarkArtifact, separateBaseline, readBaseline, regressions, summarize } from '../scripts/benchmark.mjs';
 
 function report() {
   function row(size, checked) {
@@ -88,5 +91,34 @@ test('clock network, alignment and fault workloads each enforce their declared s
     const slow = report();
     slow.cases[name].ms.fill(200);
     assert.deepEqual(regressions(slow, report()), [name + ' time']);
+  }
+});
+
+test('benchmark chooses exactly one artifact for the requested package', () => {
+  const row = pkg => JSON.stringify({ $message_type: 'artifact', package: pkg, path: 'test.js' });
+  const log = row('other');
+  const valid = row('huahai29/moonclocksync/tests/benchmark');
+  assert.equal(benchmarkArtifact([log, valid].join('\r\n')), 'test.js');
+  assert.throws(() => benchmarkArtifact(log), /one benchmark artifact/);
+  assert.throws(() => benchmarkArtifact([valid, valid].join('\n')), /one benchmark artifact/);
+  assert.throws(() => benchmarkArtifact(valid.replace('test.js', '')), /path/);
+});
+
+test('baseline cannot alias the live benchmark file through a hard link', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mcs-baseline-'));
+  const current = join(dir, 'current.json');
+  const alias = join(dir, 'old.json');
+  let linked = false;
+  try {
+    writeFileSync(current, 'prior');
+    assert.throws(() => separateBaseline(current, current), /separate filename/);
+    separateBaseline(current, alias);
+    linkSync(current, alias);
+    linked = true;
+    assert.throws(() => separateBaseline(alias, current), /separate filename/);
+  } finally {
+    if (linked) unlinkSync(alias);
+    unlinkSync(current);
+    rmdirSync(dir);
   }
 });

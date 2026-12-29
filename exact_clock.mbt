@@ -10,6 +10,8 @@ fn clock_precision(x : Double) -> Int32 {
 }
 
 ///|
+// Precondition: x is a finite timestamp or validated finite parameter,
+// bits >= clock_precision(x). Subtract spans after conversion if needed.
 fn ticks(x : Double, bits : Int32) -> @bigint.BigInt {
   if x == 0.0 {
     return 0N

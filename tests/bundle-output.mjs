@@ -160,6 +160,15 @@ function failures(baseline) {
     assert.match(fault(name, hook), message);
     none(name);
   }
+  fault('compact', `
+    const originalSize = Buffer.byteLength;
+    Buffer.byteLength = (s,...args) => typeof s === 'string' && s.includes('directory_rename') &&
+      s.includes(String.fromCharCode(10)) ? 64*1024*1024 : originalSize(s,...args);
+  `, 0);
+  verify('compact', baseline);
+  const dense = readFileSync(file('compact','report.json'),'utf8');
+  assert.equal(dense.indexOf('\n'), dense.length - 1);
+
   fault('partial-writes', `fs.writeSync = (fd,b,o,n,...a) =>
     writeSync(fd,b,o,handles.has(fd) ? Math.min(n,7) : n,...a);`, 0);
   verify('partial-writes', baseline);

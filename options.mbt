@@ -72,10 +72,16 @@ fn numeric_json(value : Json, field : String) -> Double raise ClockError {
   guard value is Number(number, ..) && number.is_finite() else {
     raise InvalidInput(field, "Expected a finite JSON number")
   }
-  if number == 0.0 &&
-    value is Number(_, repr=Some(text)) &&
-    nonzero_mantissa(text[:]) {
-    raise InvalidInput(field, "Nonzero JSON number underflowed to zero")
+  if value is Number(_, repr=Some(text)) {
+    guard text.length() <= MAX_NUMBER_UNITS else {
+      raise InvalidInput(
+        field,
+        "JSON number exceeds \{MAX_NUMBER_UNITS} characters",
+      )
+    }
+    if number == 0.0 && nonzero_mantissa(text[:]) {
+      raise InvalidInput(field, "Nonzero JSON number underflowed to zero")
+    }
   }
   number
 }
@@ -118,10 +124,14 @@ fn integral_mantissa(text : String) -> Bool {
 }
 
 ///|
-fn json_count(value : Json, field : String) -> Int32 raise ClockError {
+fn json_count(
+  value : Json,
+  field : String,
+  limit~ : Int32 = 100_000,
+) -> Int32 raise ClockError {
   let number = numeric_json(value, field)
-  guard number >= 0.0 && number <= 100_000.0 && number == number.floor() else {
-    raise InvalidInput(field, "Expected an integer between 0 and 100000")
+  guard number >= 0.0 && number <= limit.to_double() && number == number.floor() else {
+    raise InvalidInput(field, "Expected an integer between 0 and \{limit}")
   }
   if number != 0.0 &&
     value is Number(_, repr=Some(text)) &&

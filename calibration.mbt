@@ -264,6 +264,11 @@ fn linear_fit(pairs : Array[Pair]) -> ClockModel raise ClockError {
       "Shared pulses cannot determine a finite, positive clock rate",
     )
   }
+  let (device_origin_s, reference_origin_s, rate) = preserve_exact_line(
+    pairs,
+    { ..first, device_s: device_origin_s, reference_s: reference_origin_s, },
+    rate,
+  )
   {
     device_origin_s,
     reference_origin_s,

@@ -43,22 +43,24 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
   }
   let command = args[0]
   if command == "plan" {
-    let (plan, output, portable) = parse_plan(args[1:])
-    if plan.recommended is None ||
-      (
-        plan.candidate is Some(grid) &&
-        (!grid.within_budget || !grid.enough_markers)
-      ) {
-      set_exit_code(3)
-    }
+    let (compute, output, portable) = parse_plan(args[1:])
     deliver_report(output, portable, None, () => {
+      let plan = compute()
+      if plan.recommended is None ||
+        (
+          plan.candidate is Some(grid) &&
+          (!grid.within_budget || !grid.enough_markers)
+        ) {
+        set_exit_code(3)
+      }
       (with_generator(Json(plan)).stringify(indent=2), false)
     })
     return
   }
   let options = parse_options(command, args[1:])
+  let render = prepare_command(command, options)
   if options.bundle_out is Some(dir) {
-    deliver_bundle(dir, command, options)
+    deliver_bundle(dir, render, options)
     return
   }
   let timeline = match (command, options.paths) {
@@ -68,8 +70,8 @@ fn run(args : ArrayView[String]) -> Unit raise @clock.ClockError {
     _ => None
   }
   deliver_report(options.report_out, options.portable_output, timeline, () => {
-    let text = render_command(command, options)
-    (text, options.delivery is FilePublished)
+    let text = render()
+    (text, options.delivery is FilePublished(_))
   })
 }
 

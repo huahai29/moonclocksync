@@ -6,7 +6,7 @@ extern "js" fn print_report(message : String, published : Bool) -> Unit =
   #| (message,published) => {
   #|   const out = process.stdout;
   #|   const text = message + '\n';
-  #|   let at = 0, stopped = false;
+  #|   let at = 0, stopped = false, lastPending = false;
   #|   function fail(e) {
   #|     if (stopped) return;
   #|     stopped = true;
@@ -15,7 +15,12 @@ extern "js" fn print_report(message : String, published : Bool) -> Unit =
   #|     const note = published ? '; CSV already published' : '';
   #|     process.stderr.write('stdout: ' + (e.code || e.message) + '; report delivery failed' + note + '\n');
   #|   }
+  #|   function flushed(error) {
+  #|     lastPending = false;
+  #|     if (error) fail(error);
+  #|   }
   #|   function pump() {
+  #|     lastPending = false;
   #|     try {
   #|       while (!stopped && at < text.length) {
   #|         let end = Math.min(at + 16384, text.length);
@@ -23,7 +28,10 @@ extern "js" fn print_report(message : String, published : Bool) -> Unit =
   #|         if (c >= 0xd800 && c <= 0xdbff) end--;
   #|         const part = text.slice(at, end);
   #|         at = end;
-  #|         if (!out.write(part)) {
+  #|         // A true return means more data can be queued. It does not
+  #|         // mean that the final asynchronous write has completed.
+  #|         lastPending = at === text.length;
+  #|         if (!out.write(part, lastPending ? flushed : undefined)) {
   #|           out.once('drain', pump);
   #|           return;
   #|         }
@@ -31,7 +39,10 @@ extern "js" fn print_report(message : String, published : Bool) -> Unit =
   #|     } catch(e) { fail(e); }
   #|   }
   #|   out.on('error', fail);
-  #|   out.once('close', () => { if (at < text.length) fail(Error('stream closed')); });
+  #|   out.once('close', () => {
+  #|     // The final write may still be buffered even when at === text.length.
+  #|     if (at < text.length || (lastPending && !out.writableFinished)) fail(Error('stream closed'));
+  #|   });
   #|   pump();
   #| }
 

@@ -254,7 +254,7 @@ test "one marker never establishes any positive time span" {
 }
 
 ///|
-test "phase diagnostics skip missing IDs and overflowing shifted spans" {
+test "phase diagnostics reject missing IDs and incompatible overflowing shifted spans" {
   let r = MatchSide::new([-1.0e308, 0, 1, 2, 1.0e308])
   let d = MatchSide::new([-1.0e308, -1, 0, 1, 1.0e308])
   for i in 0..<5 {

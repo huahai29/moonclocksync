@@ -31,6 +31,111 @@ fn single_chunk(input : String) -> () -> String? raise ClockError {
 }
 
 ///|
+// JS string builders may retain one node per fragment. Bound that cost
+// for dense escapes or very small input chunks. Long plain fields take
+// the span path without a copy through the encoder.
+priv struct CsvFragments {
+  complete : StringBuilder
+  pending : StringBuilder
+  mut count : Int32
+}
+
+///|
+fn CsvFragments::new() -> CsvFragments {
+  { complete: StringBuilder(), pending: StringBuilder(), count: 0, }
+}
+
+///|
+fn CsvFragments::flush(self : CsvFragments) -> Unit {
+  // A block consists only of complete scalar values. A BOM here is data.
+  let block = self.pending.to_string()
+  self.complete.write_string(
+    @utf8.decode_lossy(@utf8.encode(block[:]), ignore_bom=false),
+  )
+  self.pending.reset()
+  self.count = 0
+}
+
+///|
+fn CsvFragments::push(self : CsvFragments, text : StringView) -> Unit {
+  if text.length() > 4096 {
+    if self.count > 0 {
+      self.flush()
+    }
+    self.complete.write_view(text)
+    return
+  }
+  self.pending.write_view(text)
+  self.count += 1
+  if self.count == 1024 {
+    self.flush()
+  }
+}
+
+///|
+fn CsvFragments::take(self : CsvFragments) -> String {
+  let text = self.complete.to_string() + self.pending.to_string()
+  self.complete.reset()
+  self.pending.reset()
+  self.count = 0
+  text
+}
+
+///|
+// The large sync stream has only bounded identifiers and numeric fields.
+// Permit unbounded leading and trailing spaces within the input budget.
+// Once an overlong suffix of spaces has been discarded it must remain
+// trailing. Any later non-space would make the trimmed value too long.
+priv struct CsvCell {
+  text : CsvFragments
+  mut used : Int32
+  mut limit : Int32
+  mut trailing : Bool
+}
+
+///|
+fn CsvCell::reset(self : CsvCell, limit : Int32) -> Unit {
+  self.text.complete.reset()
+  self.text.pending.reset()
+  self.text.count = 0
+  self.used = 0
+  self.limit = limit
+  self.trailing = false
+}
+
+///|
+fn CsvCell::append(
+  self : CsvCell,
+  part : StringView,
+  source : String,
+  row : Int32,
+) -> Unit raise ClockError {
+  let limit = self.limit
+  if limit == 0 || (!self.trailing && self.used + part.length() <= limit) {
+    self.text.push(part)
+    self.used += part.length()
+    return
+  }
+  if self.trailing && part.trim().is_empty() {
+    return
+  }
+  let old = self.text.take().trim_start()
+  let data = if old.is_empty() { part.trim_start() } else { part }
+  let essential = data.trim_end()
+  guard !self.trailing && old.length() + essential.length() <= limit else {
+    raise InvalidInput(
+      "\{source} line \{row}",
+      "Trimmed CSV field exceeds \{limit} code units",
+    )
+  }
+  self.text.push(old)
+  self.trailing = old.length() + data.length() > limit
+  let keep = if self.trailing { essential } else { data }
+  self.text.push(keep)
+  self.used = old.length() + keep.length()
+}
+
+///|
 // Keep the incomplete field, its row and a projection mask. Callback errors
 // stop the producer immediately. An empty chunk is data, never EOF.
 fn scan_csv(
@@ -41,8 +146,15 @@ fn scan_csv(
   large~ : Bool = false,
 ) -> Unit raise ClockError {
   let mut fields : Array[String] = []
-  let cell = StringBuilder()
-  let mut mask : Array[Bool] = []
+  let cell : CsvCell = {
+    text: CsvFragments::new(),
+    used: 0,
+    limit: 0,
+    trailing: false,
+  }
+  let limits : Array[Int32] = []
+  let mask : Array[Bool] = []
+  let mut label_column = -1
   let mut column = 0
   let mut selected = true
   let mut state = Start
@@ -65,13 +177,44 @@ fn scan_csv(
     if chunk is Some(_) && input.length() > max_units - units {
       raise InvalidInput(source, "CSV exceeds \{max_units} code units")
     }
-    for index, ch in input.iter2() {
+    // All syntax characters are ASCII. Scan UTF-16 code units and append
+    // whole spans. Only an ASCII delimiter or a chunk end can cut a span,
+    // never the middle of a surrogate pair.
+    let mut start = 0
+    for index in 0..<input.length() {
+      let ch = input[index]
       if units == 0 && index == 0 && ch == '\u{FEFF}' {
+        start = 1
         continue
       }
+      if ch != '"' && ch != '\r' && ch != '\n' && (ch != ',' || state == Quoted) {
+        after_cr = false
+        if state == Closed {
+          raise InvalidInput(
+            source,
+            "Expected comma or newline after quote on line \{line}",
+          )
+        }
+        if !nonblank && column == 0 && ch != ' ' && ch != '\t' {
+          nonblank = true
+        }
+        if state == Start {
+          state = Bare
+        }
+        continue
+      }
+      if selected && start < index {
+        cell.append(input[start:index], source, row_line)
+      }
+      start = index + 1
       if after_cr {
         after_cr = false
         if ch == '\n' {
+          // CRLF counts as one physical line even when split across chunks.
+          // Preserve both characters in identifiers, only labels use LF.
+          if state == Quoted && selected && column != label_column {
+            cell.append("\n", source, row_line)
+          }
           continue
         }
       }
@@ -79,7 +222,15 @@ fn scan_csv(
         '\r' | '\n' => {
           if state == Quoted {
             if selected {
-              cell.write_char('\n')
+              cell.append(
+                if column == label_column || ch == '\n' {
+                  "\n"
+                } else {
+                  "\r"
+                },
+                source,
+                row_line,
+              )
             }
           } else {
             if column != 0 || state == Closed || nonblank {
@@ -87,18 +238,31 @@ fn scan_csv(
                 raise InvalidInput(source, "CSV exceeds \{max_rows} data rows")
               }
               if selected {
-                fields.push(cell.to_string())
+                fields.push(cell.text.take())
               }
               emit({ line: row_line, width: column + 1, fields, })
               if rows == 0 && !keep.is_empty() {
-                mask = fields.map(field => {
-                  keep.contains(field.trim().to_owned())
-                })
+                for i, field in fields.iter2() {
+                  let name = field.trim().to_owned()
+                  if name == "event" {
+                    label_column = i
+                  }
+                  mask.push(keep.contains(name))
+                  if large {
+                    limits.push(
+                      match name {
+                        "id" | "clock" => 128
+                        "device_time_s" => MAX_NUMBER_UNITS
+                        _ => 0
+                      },
+                    )
+                  }
+                }
               }
               rows += 1
               fields = []
             }
-            cell.reset()
+            cell.reset(if limits.is_empty() { 0 } else { limits[0] })
             nonblank = false
             column = 0
             selected = mask.is_empty() || mask[0]
@@ -108,49 +272,35 @@ fn scan_csv(
           line += 1
           after_cr = ch == '\r'
         }
-        ',' if state != Quoted => {
+        ',' => {
           if selected {
-            fields.push(cell.to_string())
+            fields.push(cell.text.take())
           }
           column += 1
           if column >= 256 {
             raise InvalidInput(source, "Line \{row_line} exceeds 256 columns")
           }
-          cell.reset()
+          cell.reset(if column < limits.length() { limits[column] } else { 0 })
           selected = mask.is_empty() || (column < mask.length() && mask[column])
           state = Start
         }
-        '"' =>
+        _ =>
           match state {
             Start => state = Quoted
             Quoted => state = Closed
             Closed => {
               if selected {
-                cell.write_char('"')
+                cell.append("\"", source, row_line)
               }
               state = Quoted
             }
             Bare =>
               raise InvalidInput(source, "Unexpected quote on line \{line}")
           }
-        _ => {
-          if state == Closed {
-            raise InvalidInput(
-              source,
-              "Expected comma or newline after quote on line \{line}",
-            )
-          }
-          if selected {
-            cell.write_char(ch)
-          }
-          if !nonblank && column == 0 && ch != ' ' && ch != '\t' {
-            nonblank = true
-          }
-          if state == Start {
-            state = Bare
-          }
-        }
       }
+    }
+    if selected && start < input.length() {
+      cell.append(input[start:], source, row_line)
     }
     if chunk is None {
       break
@@ -182,12 +332,19 @@ fn[Schema] read_csv_rows(
         None => {
           let columns : Map[String, Int32] = Map([])
           let names : Map[String, Bool] = Map([])
-          for field in row.fields {
+          for i, field in row.fields.iter2() {
             let name = field.trim().to_owned()
             guard !name.is_empty() && !names.contains(name) else {
+              // A duplicate column can occupy half the input. Report its
+              // position without reflecting large strings or raw newlines.
+              let detail = if name.length() <= 128 {
+                " " + Json(name).stringify()
+              } else {
+                ""
+              }
               raise InvalidInput(
                 source,
-                "Empty or duplicate CSV header: \{name}",
+                "Empty or duplicate CSV header at column \{i + 1}\{detail}",
               )
             }
             names.set(name, true)
@@ -218,18 +375,32 @@ fn[Schema] read_csv_rows(
 }
 
 ///|
+// The decimal parser stops accumulating large exponents at 65536.
+// A longer mantissa could then cancel a truncated exponent and make
+// overflow or underflow look like an ordinary time. This limit still
+// accommodates the exact decimal expansion of every finite binary64.
+const MAX_NUMBER_UNITS : Int32 = 4096
+
+///|
 fn read_timestamp(
   value : String,
   source : String,
   field~ : String = "device_time_s",
 ) -> Double raise ClockError {
-  let time_s = @string.parse_double(value.trim()) catch {
+  let text = value.trim()
+  guard text.length() <= MAX_NUMBER_UNITS else {
+    raise InvalidInput(
+      source,
+      "\{field} exceeds \{MAX_NUMBER_UNITS} characters",
+    )
+  }
+  let time_s = @string.parse_double(text) catch {
     _ => raise InvalidInput(source, "Invalid \{field}")
   }
   guard time_s.is_finite() else {
     raise InvalidInput(source, "\{field} must be finite")
   }
-  if time_s == 0.0 && nonzero_mantissa(value.trim()) {
+  if time_s == 0.0 && nonzero_mantissa(text) {
     raise InvalidInput(source, "Nonzero \{field} underflowed to zero")
   }
   time_s

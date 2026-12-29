@@ -160,10 +160,11 @@ fn walk_outward(
         anchor_rate
       }
       let next_rate = boundary_tangent(side_pairs[i:], true, prev_rate)
-      let bridge_err = (dr - 0.5 * (prev_rate + next_rate) * dt).abs()
+      let bridge_err = (dr - median_pair(prev_rate, next_rate) * dt).abs()
       // A later pulse can line up again after a clock step. It cannot certify
       // continuity across a bridge that has already failed.
-      if !(bridge_err <= accepted_s && (next_rate - prev_rate).abs() <= 0.001) {
+      if !(bridge_err <= accepted_s &&
+        (next_rate - prev_rate).abs() <= 0.001 * prev_rate.min(next_rate)) {
         break
       }
       fast_rate = next_rate
@@ -180,8 +181,14 @@ fn walk_outward(
     accepted.push(pair)
     prev = pair
     last_dt = Some(dt)
-    if best_residual(fit, piecewise, pair) <=
-      inclusive_limit(tolerance_s.max(0.0005 * dist), scale) {
+    // The distance is in device seconds, but residuals are measured
+    // on the reference clock. Multiply the larger factor by 500 ppm
+    // first to preserve range when one factor is extremely small.
+    let growth = dist.max(anchor_rate) * 0.0005 * dist.min(anchor_rate)
+    let allowance = inclusive_limit(tolerance_s.max(growth), scale).min(
+      0x7fefffffffffffffUL.reinterpret_as_double(),
+    )
+    if best_residual(fit, piecewise, pair) <= allowance {
       max_dist = dist
     }
   }
@@ -190,7 +197,7 @@ fn walk_outward(
 
 ///|
 fn exterior_pairs(
-  combined : Array[Pair],
+  observations : Array[Pair],
   clean : Array[Pair],
   first_pair : Pair,
   last_pair : Pair,
@@ -202,7 +209,7 @@ fn exterior_pairs(
   // removing all of them turn a measured discontinuity into an empty gap.
   let mut kept = 0
   let mut skipped = 0
-  for pair in combined {
+  for pair in observations {
     let usable = kept < clean.length() && clean[kept].id == pair.id
     if usable {
       kept += 1
@@ -243,6 +250,7 @@ fn tested_distances(
   fit : ScreenedFit,
   piecewise : ClockModel?,
   test_set : Array[Pair],
+  observations : Array[Pair],
   options : CalibrationOptions,
 ) -> (Double, Double) {
   let first_pair = fit.inliers[0]
@@ -269,8 +277,10 @@ fn tested_distances(
   let (clean, _, _) = screen_pairs(combined, options) catch {
     CalibrationError(_) | InvalidInput(_, _) => return (0.0, 0.0)
   }
+  // Rejected training pulses count as failures across the fold boundary.
+  // They must never re-enter the fit or supply a tested distance.
   let (before_pairs, after_pairs) = exterior_pairs(
-    combined, clean, first_pair, last_pair,
+    observations, clean, first_pair, last_pair,
   )
   let before_s = walk_outward(
     first_pair,

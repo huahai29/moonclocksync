@@ -133,6 +133,11 @@ fn fit_grid(
     inliers, span, window_count, min_window_pulses,
   )
   let knots : Array[CorrectionKnot] = []
+  let origin : Pair = {
+    id: "",
+    device_s: baseline.device_origin_s,
+    reference_s: baseline.reference_origin_s,
+  }
   let corrections : Array[Double] = []
   for window in windows {
     let (start, end) = window
@@ -151,7 +156,30 @@ fn fit_grid(
       }
       corrections.push(residual)
     }
-    knots.push({ device_time_s, correction_s: median_in_place(corrections), })
+    let correction_s = median_in_place(corrections)
+    // An even window can have an exact device midpoint but a half-tick
+    // reference image. Rounding that image bends an otherwise exact line.
+    // Only move such a knot when every observation in this window lies
+    // exactly on the baseline. Keep ordinary noisy medians unchanged.
+    let device_time_s = if correction_s == 0.0 &&
+      (end - start) % 2 == 0 &&
+      !exact_affine_point(
+        origin,
+        {
+          ..origin,
+          device_s: device_time_s,
+          reference_s: baseline.apply(device_time_s),
+        },
+        baseline.rate,
+      ) &&
+      inliers[start:end]
+      .iter()
+      .all(p => exact_affine_point(origin, p, baseline.rate)) {
+      inliers[middle].device_s
+    } else {
+      device_time_s
+    }
+    knots.push({ device_time_s, correction_s, })
   }
   let model = {
     ..baseline,

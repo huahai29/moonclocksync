@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 
 const baselines = [
   ['0.15.0', 'f4b0d60566b986f25d42dd659c6cb42e56f9543c51857fbddd0e885fb2033db0'],
@@ -203,7 +204,7 @@ export function checkFiles(root) {
   });
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta)) {
   try {
     const results = checkFiles(fileURLToPath(new URL('../', import.meta.url)));
     for (const { baseline, checked, added } of results) {

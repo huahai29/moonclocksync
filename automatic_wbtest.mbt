@@ -232,11 +232,108 @@ test "invalid holdout order cannot extend the tested distance" {
     { id: "a", device_s: 3.0, reference_s: 3.0, },
     { id: "b", device_s: 3.0, reference_s: 3.0001, },
   ]
-  assert_eq(tested_distances(fit, None, repeated, opts), (0.0, 1.0))
+  assert_eq(
+    tested_distances(fit, None, repeated, training + repeated, opts),
+    (0.0, 1.0),
+  )
   let scrambled = Array::makei(3, i => {
     id: "test-\{i}",
     device_s: -10.0 + i.to_double(),
     reference_s: 3.0 + i.to_double(),
   })
-  assert_eq(tested_distances(fit, None, scrambled, opts), (0.0, 0.0))
+  assert_eq(
+    tested_distances(fit, None, scrambled, training + scrambled, opts),
+    (0.0, 0.0),
+  )
+}
+
+///|
+test "three rejected observations across either split stop extrapolation" {
+  for before in [true, false] {
+    let event = if before { ",-97,early\n" } else { ",576,late\n" }
+    let split = if before { 96 } else { 384 }
+    for start in (split - 3)..<(split + 1) {
+      let (reference, device) = changing_clock_logs(extra_event=event)
+      for i in start..<(start + 3) {
+        reference[i] = { ..reference[i], time_s: reference[i].time_s + 0.005, }
+      }
+      let report = verify(reference, device)
+      let distance = if before {
+        report.first_fifth.tested_before_anchor_s
+      } else {
+        report.final_fifth.tested_after_anchor_s
+      }
+      assert_eq(distance, Some(0.0))
+      let result = calibrate_auto(reference, device)
+      assert_eq(result.auto_selection.unwrap().selected_model, "linear")
+    }
+  }
+}
+
+///|
+test "healthy endpoints and isolated failures still count as tested" {
+  for damaged in [0, 1, 2] {
+    let (reference, device) = changing_clock_logs()
+    for i in 0..<damaged {
+      for j in [94 + i, 384 + i] {
+        reference[j] = { ..reference[j], time_s: reference[j].time_s + 0.005, }
+      }
+    }
+    let report = verify(reference, device)
+    assert_eq(report.first_fifth.tested_before_anchor_s, Some(96.0))
+    assert_eq(report.final_fifth.tested_after_anchor_s, Some(96.0))
+  }
+}
+
+///|
+test "the supported exterior gap uses a relative rate threshold on slow and fast clocks" {
+  for scale in [0.1, 1.0, 10.0] {
+    for jump in [0.0002, 0.002] {
+      let (reference, device) = audit_logs(
+        100,
+        i => {
+          let t = i.to_double()
+          scale * (t + (t - 79.5).max(0.0) * jump)
+        },
+        i => i.to_double(),
+      )
+      let report = verify(reference, device).final_fifth
+      let distance = report.tested_after_anchor_s.unwrap()
+      if jump == 0.0002 {
+        assert_eq(distance, 20.0)
+      } else {
+        assert_true(distance <= 1.0)
+      }
+    }
+  }
+}
+
+///|
+test "a small sustained change needs independent evidence on both sides" {
+  for direction in [-1.0, 1.0] {
+    let pairs = Array::makei(16, i => {
+      let t = i.to_double()
+      Pair::{
+        id: i.to_string(),
+        device_s: t,
+        reference_s: 10.0 * (t + (t - 7.5).max(0.0) * direction * 0.0002),
+      }
+    })
+    assert_true(supported_rate_join(pairs, 7, 8, 0.001))
+    for i in [3, 11] {
+      let broken = pairs.copy()
+      broken[i] = { ..broken[i], reference_s: broken[i].reference_s + 0.005, }
+      assert_false(supported_rate_join(broken, 7, 8, 0.001))
+    }
+    let stepped = pairs.copy()
+    for i in 8..<16 {
+      stepped[i] = {
+        ..stepped[i],
+        reference_s: stepped[i].reference_s + 0.002,
+      }
+    }
+    assert_false(supported_rate_join(stepped, 7, 8, 0.001))
+    pairs[8] = { ..pairs[8], device_s: pairs[7].device_s, }
+    assert_false(supported_rate_join(pairs, 7, 8, 0.001))
+  }
 }

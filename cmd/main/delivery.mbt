@@ -109,6 +109,24 @@ fn publish_csv(
     options.delivery = StagedBundle(stage)
     return report
   }
+  let prepared = if options.receipt {
+    Some(
+      prepare_receipt_body(
+        report,
+        options.report_out.unwrap_or("stdout"),
+        64 * 1024 * 1024,
+      ),
+    )
+  } else {
+    None
+  }
+  // Check both forms before committing anything. Without a receipt
+  // the entire calibration can be serialized immediately.
+  let standalone = if options.reusable_report && !options.receipt {
+    Some(render_report(report, options))
+  } else {
+    None
+  }
   let directory = check_directory(output, true, windows_component)
   let stage = begin_stage(directory, options.receipt)
   let (strategy, dir_sync, cleaned) = stage.commit(
@@ -117,17 +135,22 @@ fn publish_csv(
     options.portable_output,
     "CSV",
   )
-  options.delivery = FilePublished
-  if options.receipt && report is Object(fields) {
-    fields.set("receipt", {
-      "method": Json(strategy),
-      "bytes": Json(stage.byte_count()),
-      "sha256": Json(stage.sha256()),
-      "file_synced": true,
-      "directory_sync": Json(dir_sync),
-      "staging_cleaned": Json(cleaned),
-    })
+  let text = match prepared {
+    Some(body) =>
+      Some(
+        body.finish(
+          file_receipt(
+            strategy,
+            stage.byte_count(),
+            stage.sha256(),
+            dir_sync,
+            cleaned,
+          ),
+        ),
+      )
+    None => standalone
   }
+  options.delivery = FilePublished(text)
   report
 }
 

@@ -1,7 +1,7 @@
 ///|
 fn parse_plan(
   args : ArrayView[String],
-) -> (@clock.SyncPlan, String?, Bool) raise @clock.ClockError {
+) -> (() -> @clock.SyncPlan raise @clock.ClockError, String?, Bool) raise @clock.ClockError {
   let seen : Map[String, Bool] = Map([])
   let mut duration = None
   let mut rate = None
@@ -72,15 +72,17 @@ fn parse_plan(
   guard !portable || output is Some(_) else {
     raise @clock.InvalidInput("--portable-output", "Expected an output file")
   }
-  let result = @clock.plan_sync(
-    t,
-    p,
-    e,
-    anchor_error_ms=jitter,
-    model_margin_ms=margin,
-    max_consecutive_losses=losses,
-    min_shared=shared,
-    markers?,
-  )
+  let result = () => {
+    @clock.plan_sync(
+      t,
+      p,
+      e,
+      anchor_error_ms=jitter,
+      model_margin_ms=margin,
+      max_consecutive_losses=losses,
+      min_shared=shared,
+      markers?,
+    )
+  }
   (result, output, portable)
 }

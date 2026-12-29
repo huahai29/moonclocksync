@@ -83,11 +83,14 @@ jobs:
         run: |
           node scripts/benchmark.mjs --quick
           node scripts/benchmark-snapshot.mjs --quick
-      - name: Million-event CLI and overflow rejection
+      - name: Million-event CLI, overflow rejection and large receipts
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         env:
           MCS_FULL_SCALE: '1'
-        run: python scripts/test_cli.py CliTest.test_summary_scale_and_receipt
+        shell: bash
+        run: |
+          python scripts/test_cli.py CliTest.test_summary_scale_and_receipt
+          node tests/large-receipt.mjs
       - name: Fetch the published 0.13.0 baseline
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

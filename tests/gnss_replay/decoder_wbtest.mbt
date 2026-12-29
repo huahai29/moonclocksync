@@ -19,3 +19,29 @@ test "one epoch per hardware clock, fractional bias and GPS epoch subtraction" {
     assert_true(result is None)
   }
 }
+
+///|
+test "malformed and unrepresentable GNSS intervals fail without trapping" {
+  let header = "# Raw,a,TimeNanos,b,c,FullBiasNanos,BiasNanos,d,e,f,HardwareClockDiscontinuityCount,Svid"
+  fn row(d : Int64, bias : Int64, fine : Double) -> String {
+    "Raw,1,\{d},,,\{bias},\{fine},,,,2,2"
+  }
+  let first = row(0L, 0L, 0.0)
+  let limit = @int64.MAX_VALUE
+  let low = @int64.MIN_VALUE
+  let z = 18014398509481984L
+  for
+    text in [
+      "# Raw,foo\n",
+      "\{header}\n\{row(low,low,0)}\n\{row(limit,limit-1L,0)}",
+      "\{header}\n\{row(0L,limit,0)}\n\{row(1L,low,0)}",
+      "\{header}\n\{first}\n\{row(limit,-1L,0)}",
+      "\{header}\n\{first}\n\{row(z,0L,0)}\n\{row(z+1L,-10L,0)}",
+      "\{header}\n\{row(0L,0L,1.0e308)}\n\{row(1L,0L,-1.0e308)}",
+    ] {
+    let result = Some(decode(text)) catch { _ => None }
+    assert_true(result is None)
+  }
+  assert_eq(difference(low + 1L, 1L), low)
+  assert_eq(difference(limit - 1L, -1L), limit)
+}

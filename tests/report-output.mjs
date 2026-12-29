@@ -31,12 +31,101 @@ const sync = ['sync', 'PLC', example('sync-marks.csv'), example('sync-events.csv
   '--max-error-ms', '1', '--max-rate-ppm', '50', '--anchor-error-ms', '0.05'];
 const noTemps = () => assert.deepEqual(readdirSync(dir).filter(f => f.startsWith('.moonclocksync-')), []);
 try {
+  const untouched = "fs.mkdtempSync = () => { throw Error('unexpected staging'); };";
+  const invalid = [...sync, 'extra.csv', '--html', ...out('invalid.json')];
+  assert.match(cli(invalid, 2, untouched).stderr, /Use --html without/);
+  assert.match(cli(['unknown-task', ...out('invalid.json')], 2, untouched).stderr, /arguments/);
+  assert(!existsSync(file('invalid.json')));
+  if (process.platform === 'win32') {
+    const guard = `const stat = fs.lstatSync;
+      fs.lstatSync = (path,...args) => {
+        if (String(path).charCodeAt(0) === 92) throw Error('unexpected share access');
+        return stat(path,...args);
+      };`;
+    assert.match(cli(['demo', ...out('\\\\unused-host\\share')], 2, guard).stderr, /expected an output filename/);
+  }
   const report = '复验 结果.json';
   cli([...align, 'ok.csv', '--receipt', ...out(report)]);
   assert.ok(JSON.parse(load(report)).receipt.file_synced);
   cli(['verify-receipt', ...out('checked.json'), report, 'ok.csv']);
   assert.equal(JSON.parse(load('checked.json')).passed, true);
   const first = load(report);
+  for (const args of [
+    ['plan', '-1', '--max-rate-ppm', '1', '--max-error-ms', '1'],
+    [...align, 'unused.csv', '--config', 'missing-settings.json'],
+  ]) {
+    assert.match(cli([...args, ...out(report)], 2).stderr, /EEXIST/);
+  }
+  assert.equal(load(report), first);
+  assert.ok(first.startsWith('{\n  "generator": '));
+  // Force the real byte counter over the cap for the pretty version, then
+  // for both versions. The receipt and unmodified CSV remain verifiable.
+  const forceLimit = condition => `
+    const bytes = Buffer.byteLength;
+    Buffer.byteLength = (value, ...rest) =>
+      typeof value === 'string' && value.includes('"generator"') && (${condition})
+        ? 64 * 1024 * 1024 : bytes(value, ...rest);
+  `;
+  for (const [csv, dest] of [['compact.csv', out('compact.json')], ['stdout.csv', []]]) {
+    const run = cli([...align, csv, '--receipt', ...dest], 0, forceLimit("value.includes('\\n')"));
+    const text = dest.length ? load('compact.json') : run.stdout;
+    assert.equal(text.indexOf('\n'), text.length - 1);
+    assert.deepEqual(JSON.parse(text), JSON.parse(first));
+    if (!dest.length) writeFileSync(file('stdout.json'), text);
+    cli(['verify-receipt', dest.length ? 'compact.json' : 'stdout.json', csv]);
+    const failed = cli([...align, 'too-big.csv', '--receipt', ...(dest.length ? out('too-big.json') : [])],
+      2, forceLimit('true'));
+    assert.match(failed.stderr, /Receipt report exceeds 64 MiB/);
+    assert.doesNotMatch(failed.stderr, /already published/);
+    for (const name of ['too-big.csv', 'too-big.json']) assert.ok(!existsSync(file(name)));
+    noTemps();
+  }
+  // Reusable model reports need the same read-back guarantee even when
+  // the caller has not requested a CSV receipt.
+  const plain = JSON.parse(first);
+  delete plain.receipt;
+  for (const [csv, dest] of [['plain.csv', out('plain.json')], ['plain-stdout.csv', []]]) {
+    const result = cli([...align, csv, ...dest], 0, forceLimit("value.includes('\\n')"));
+    const text = dest.length ? load('plain.json') : result.stdout;
+    assert.equal(text.indexOf('\n'), text.length - 1);
+    assert.deepEqual(JSON.parse(text), plain);
+    const failed = cli([...align, 'excess.csv', ...(dest.length ? out('excess.json') : [])],
+      2, forceLimit('true'));
+    assert.match(failed.stderr, /Calibration report exceeds 64 MiB/);
+    assert.doesNotMatch(failed.stderr, /already published/);
+    for (const name of ['excess.csv', 'excess.json']) assert.ok(!existsSync(file(name)));
+    noTemps();
+  }
+  const gated = cli([...align, 'not-published.csv', '--strict', '--max-error-ms', '0'],
+    4, forceLimit("value.includes('\\n')"));
+  assert.equal(gated.stdout.indexOf('\n'), gated.stdout.length - 1);
+  assert.equal(JSON.parse(gated.stdout).audit.status, 'insufficient');
+  assert.ok(!existsSync(file('not-published.csv')));
+  // Zero IDs provide no stable identity, including during post-read checks.
+  for (const [op, nth] of [['lstatSync', 1], ['fstatSync', 1], ['fstatSync', 2], ['lstatSync', 3]]) {
+    const hook = `
+      const real = fs.${op};
+      let seen = 0;
+      fs.${op} = (...args) => {
+        const stat = real(...args);
+        if (args[1]?.bigint && stat.isFile() && ++seen === ${nth}) stat.ino = 0n;
+        return stat;
+      };
+    `;
+    const failed = cli([...align, 'unstable.csv', '--receipt'], 2, hook);
+    assert.match(failed.stderr, /unreliable input file identity/);
+    assert.ok(!existsSync(file('unstable.csv')));
+    noTemps();
+  }
+  const zeroCsv = cli(['verify-receipt', report, 'ok.csv'], 2, `
+    const real = fs.lstatSync;
+    fs.lstatSync = (...args) => {
+      const stat = real(...args);
+      if (args[1]?.bigint && args[0] === 'ok.csv') stat.ino = 0n;
+      return stat;
+    };
+  `);
+  assert.match(zeroCsv.stderr, /unreliable input file identity/);
   // Read-only preflight precedes input loading, even without a CSV. Invalid
   // CSV parents are attributed to the CSV, not to the valid report path.
   const collision = cli(['verify', 'missing.csv', 'other.csv', ...out(report)], 2);

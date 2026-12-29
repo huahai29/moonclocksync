@@ -22,6 +22,16 @@ priv struct CandidateBounds {
 }
 
 ///|
+// The joint solver expands the observed ppm and milliseconds by 1e-9
+// before converting units. Round the search envelope outwards as well:
+// four ulps cover the two conversions and the rounded margin sum. Only
+// the joint solver accepts a proposal, using the original inputs.
+fn search_ceiling(value : Double) -> Double {
+  let widened = value + value * 1.0e-9
+  (widened.reinterpret_as_uint64() + 4UL).reinterpret_as_double()
+}
+
+///|
 fn candidate_bounds(
   d : Double,
   area : MatchInterval,
@@ -42,17 +52,28 @@ fn candidate_bounds(
       let spread = delta.abs() * limit
       let earliest = delta - spread
       let latest = delta + spread
-      if area.bracketed {
-        let remaining = area.d_span - delta
-        let from_end = area.r_span - remaining
-        let width = remaining * limit
-        (
-          earliest.max(from_end - width) - tolerance,
-          latest.min(from_end + width) + tolerance,
-        )
-      } else {
-        (earliest - tolerance, latest + tolerance)
-      }
+      // Compare to both original endpoints even when extrapolating.
+      // The second endpoint is behind the first in the right-hand sweep.
+      let remaining = area.d1 - d
+      let from_end = area.r1 - area.r0 - remaining
+      let width = remaining.abs() * limit
+      let both_lo = earliest.max(from_end - width) - tolerance
+      let both_hi = latest.min(from_end + width) + tolerance
+      // Keep the old competitor window, including its exterior guard.
+      // A chord-compatible point can also spend one measurement budget
+      // at each end. Intersect this extra band with BOTH expanded cones.
+      let lo = if area.bracketed { both_lo } else { earliest - tolerance }
+      let hi = if area.bracketed { both_hi } else { latest + tolerance }
+      let rate = search_ceiling(limit).min(1.0)
+      let error = 2.0 * search_ceiling(tolerance)
+      let left_width = delta.abs() * rate
+      let right_width = remaining.abs() * rate
+      let lower = (delta - left_width).max(from_end - right_width) - error
+      let upper = (delta + left_width).min(from_end + right_width) + error
+      (
+        lo.min((expected_s - tolerance).max(lower)),
+        hi.max((expected_s + tolerance).min(upper)),
+      )
     }
   }
   { area, d, bound, tolerance, expected_s, min_s, max_s, }
@@ -96,6 +117,7 @@ fn before_cone_boundary(
   limit : Double,
   rate : Double,
   upper : Bool,
+  extra~ : Double = 0.0,
 ) -> Bool {
   let (r0, d0) = origin
   let (r, d) = point
@@ -104,15 +126,49 @@ fn before_cone_boundary(
     .max(clock_precision(r))
     .max(clock_precision(d))
     .max(clock_precision(limit))
+    .max(clock_precision(extra))
   let rate_bits = clock_precision(rate)
   let delta = ticks(d, bits) - ticks(d0, bits)
   let offset = (ticks(r, bits) - ticks(r0, bits) - delta) << rate_bits
-  let width = (ticks(limit, bits) << rate_bits) +
+  let width = ((ticks(limit, bits) + ticks(extra, bits)) << rate_bits) +
     delta.abs() * ticks(rate, rate_bits)
   if upper {
     offset <= width
   } else {
     offset < -width
+  }
+}
+
+///|
+// Exact counterpart of the intersection of the two endpoint cones.
+fn CandidateBounds::before_cone(
+  self : CandidateBounds,
+  r : Double,
+  limit : Double,
+  rate : Double,
+  upper : Bool,
+  expanded~ : Bool = false,
+) -> Bool {
+  let area = self.area
+  let rate = if expanded { search_ceiling(rate).min(1.0) } else { rate }
+  let extra = if expanded {
+    2.0 * search_ceiling(self.tolerance) - self.tolerance
+  } else {
+    0.0
+  }
+  let point = (r, self.d)
+  let first = before_cone_boundary(
+    (area.r0, area.d0),
+    point,
+    limit,
+    rate,
+    upper,
+    extra~,
+  )
+  if (!area.bracketed && !expanded) || first != upper {
+    first
+  } else {
+    before_cone_boundary((area.r1, area.d1), point, limit, rate, upper, extra~)
   }
 }
 
@@ -141,30 +197,21 @@ fn CandidateBounds::before_boundary(
   } else {
     // Guard pulses can lie many spans from the endpoint. At rates close
     // to one, cancellation in delta +/- spread hides most of that scale.
-    area.r_span.max(area.d_span).max((d - area.d0).abs())
+    area.r_span
+    .max(area.d_span)
+    .max((d - area.d0).abs())
+    .max((d - area.d1).abs())
   }
+  // Guard bands and tolerances can dwarf both clock spans.
+  let scale = scale.max(limit).max(boundary.abs()).max(elapsed.abs())
   // Finite timestamps can have an infinite difference. Compare the original
   // endpoints in ticks before NaN can move either cursor past a competitor.
   if !gap.is_finite() || gap.abs() <= chord_error(scale) {
     if bound is Some(rate) {
-      let first = before_cone_boundary(
-        (area.r0, area.d0),
-        (r, d),
-        limit,
-        rate,
-        upper,
-      )
-      // Upper bounds are intersected with min, lower bounds with max.
-      if !area.bracketed || first != upper {
-        return first
+      let cone = self.before_cone(r, limit, rate, upper)
+      if cone == upper {
+        return cone
       }
-      return before_cone_boundary(
-        (area.r1, area.d1),
-        (r, d),
-        limit,
-        rate,
-        upper,
-      )
     }
     let (num, dd, bits) = scaled_chord_error(
       (area.r0, area.d0),
@@ -172,8 +219,14 @@ fn CandidateBounds::before_boundary(
       (r, d),
       limit,
     )
-    let width = ticks(limit, bits) * dd
-    return if upper { num <= width } else { num < -width }
+    // The sign of the scaled residual reverses with the anchor order.
+    let num = if dd < 0N { -num } else { num }
+    let width = ticks(limit, bits) * dd.abs()
+    let chord = if upper { num <= width } else { num < -width }
+    if bound is Some(rate) && chord == upper {
+      return self.before_cone(r, limit, rate, upper, expanded=true)
+    }
+    return chord
   }
   if upper {
     elapsed <= boundary
@@ -217,6 +270,16 @@ fn chord_residual(
     (estimate - limit * 0.25).abs() > error + limit * 1.0e-9 {
     return if estimate <= limit { Some(estimate) } else { None }
   }
+  exact_chord_residual(first, last, point, limit)
+}
+
+///|
+fn exact_chord_residual(
+  first : (Double, Double),
+  last : (Double, Double),
+  point : (Double, Double),
+  limit : Double,
+) -> Double? raise ClockError {
   let (signed, dd, bits) = scaled_chord_error(first, last, point, limit)
   let num = signed.abs()
   if num > ticks(limit, bits) * dd.abs() {

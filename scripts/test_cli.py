@@ -41,6 +41,74 @@ class CliTest(unittest.TestCase):
             writer.writerows(rows)
         return path
 
+    def test_duplicate_header_diagnostics_are_bounded_and_single_line(self):
+        out = self.work / "unpublished.csv"
+        for name in ("x" * 524288, "two\nlines", "normal"):
+            path = self.emit("duplicate.csv", ["device_time_s", "event", name, name], [[0, "ok", 1, 2]])
+            result = self.run_cli("apply", ROOT / "examples" / "nominal-model.json", path, out, status=2)
+            self.assertEqual(result.stdout, "")
+            self.assertLess(len(result.stderr), 2048)
+            self.assertIn("duplicate CSV header at column 4", result.stderr)
+            if name == "normal":
+                self.assertIn(name, result.stderr)
+            self.assertNotIn("two\nlines", result.stderr)
+            self.assertFalse(out.exists())
+
+    def test_gate_failures_have_distinct_exit_codes_and_no_delivery(self):
+        fixtures = ROOT / "examples"
+        path = self.work / "blocked.csv"
+        reference = fixtures / "audit-reference.csv"
+        device = fixtures / "audit-device.csv"
+        shifted = fixtures / "shifted-model.json"
+        events = fixtures / "measurements.csv"
+        limits = ["--max-error-ms", 1, "--max-rate-ppm", 100]
+        checks = [reference, device, *limits, "--events", events]
+        a = fixtures / "session-reference.csv"
+        b = fixtures / "session-device.csv"
+        for code, command in [
+            (3, ["apply", shifted, events, path, "--strict", "--evidence", reference, device, *limits, "--receipt"]),
+            (3, ["audit", shifted, *checks, "--independent"]),
+            (3, ["explain", shifted, *checks, "--independent", "--event", 1]),
+            (4, ["diff", shifted, fixtures / "nominal-model.json", *checks]),
+            (4, ["align-sessions", a, b, path, "--strict", "--max-error-ms", 1, "--receipt"]),
+            (2, ["align-sessions", DEVICE, b, path]),
+            (2, ["verify-edges", fixtures / "edge-reference.csv", fixtures / "edge-device.csv",
+                 fixtures / "edge-anchors.csv", 1]),
+        ]:
+            with self.subTest(command=command[0], code=code):
+                output = self.run_cli(*command, status=code)
+                if code == 2:
+                    self.assertEqual(output.stdout, "")
+                else:
+                    self.assertNotIn("receipt", json.loads(output.stdout))
+                self.assertFalse(path.exists())
+                self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_explain_validates_the_number_before_loading_inputs(self):
+        args = ["explain", "missing.json", "a.csv", "b.csv", "--max-error-ms", "1"]
+        for invalid in ["0", "-5", "+1", "1_0", "1.5", "2147483648", "１", ""]:
+            result = self.run_cli(*args, "--event", invalid, status=2)
+            self.assertIn("--event: Expected a positive integer", result.stderr)
+        self.assertIn("--event: Specify", self.run_cli(*args, status=2).stderr)
+        markers = self.emit("marks.csv", ["device_time_s", "pulse_id"], [(i, i) for i in range(3)])
+        no_events = self.run_cli("explain", ROOT / "examples" / "nominal-model.json", markers, markers,
+                                 "--max-error-ms", 1, "--event", 1, status=2)
+        self.assertIn("No ordinary events", no_events.stderr)
+
+    def test_adjacent_phase_diagnostics_distinguish_measurement_noise(self):
+        ref = self.emit("r.csv", ["device_time_s"], [(0,), (1,), (2,), (3.001,)])
+        dev = self.emit("d.csv", ["device_time_s"], [(0,), (1,), (2,)])
+        anchors = self.emit("a.csv", ["reference_pulse", "device_pulse"], [(1, 1), (2, 2), (3, 3)])
+        args = [ref, dev, anchors, 1, "--max-rate-ppm", 10]
+        report = self.json_cli("match-edges", *args)
+        self.assertEqual(report["phase_alternatives"], [])
+        extra, = report["additional_phase_alternatives"]
+        self.assertEqual((extra["reference_shift"], extra["pairs"]), (1, 3))
+        self.assertAlmostEqual(extra["max_residual_ms"], 0.5)
+        matched = self.json_cli("align-edges", *args, self.work / "aligned.csv", "--portable-output")
+        self.assertEqual(matched["matching"], {k: v for k, v in report.items() if k != "generator"})
+        self.assertEqual(matched["matching"]["inferred_pairs"], 0)
+
     def test_design_loss_and_guidance(self):
         args = ["plan", "--anchor-error-ms", "0.05", "7200", "--max-rate-ppm", "50", "--max-error-ms", "1"]
         normal = self.json_cli(*args)
@@ -259,6 +327,10 @@ class CliTest(unittest.TestCase):
         all_sessions = self.json_cli("audit", path, ref, dev, *flags)
         self.assertEqual(len(all_sessions["sessions"]), 2)
         self.assertEqual(all_sessions["status"], "passed")
+        check = self.json_cli("check-model", path, ref, dev, *flags, "--session", "restart", "--strict")
+        self.assertEqual((check["session_id"], check["status"]), ("restart", "passed"))
+        for bad in [["--strict", *flags], ["--session", "start"], ["--session", "unknown", "--strict", *flags]]:
+            self.run_cli("check-model", path, ref, dev, *bad, status=2)
         detail = self.json_cli("explain", path, ref, dev, *flags, "--session", "restart", "--event", "1")
         self.assertEqual(detail["event"]["aligned_time_s"], 119.25)
         self.run_cli("explain", path, ref, dev, *flags, "--event", "1", status=2)
@@ -1023,6 +1095,51 @@ out.write = () => {
         err = self.run_cli("align", REFERENCE, DEVICE, out, "--receipt", status=2, env=env)
         self.assertIn("CSV already published", err.stderr)
         self.assertTrue(out.is_file())
+
+    def test_delivery_stdout_final_chunk_closes_before_drain(self):
+        env = self.preload("""
+const out = new (require('node:events').EventEmitter)();
+out.write = () => {
+  setImmediate(() => out.emit('close'));
+  return false;
+};
+Object.defineProperty(process, 'stdout', {value:out});
+""")
+        out = self.work / "published.csv"
+        closed = self.run_cli("align", REFERENCE, DEVICE, out, status=2, env=env)
+        self.assertIn("stream closed", closed.stderr)
+        self.assertIn("CSV already published", closed.stderr)
+        self.assertEqual(closed.stdout, "")
+        self.assertTrue(out.is_file())
+        closed = self.run_cli("plan", "10", "--max-rate-ppm", "20", "--max-error-ms", "0",
+                              status=2, env=env)
+        self.assertIn("report delivery failed", closed.stderr)
+        self.assertNotIn("already published", closed.stderr)
+        # A real Writable can accept the final write without backpressure
+        # and still be destroyed before its asynchronous write completes.
+        for high_water_mark in (1, 102400):
+            for early in (True, False):
+                env = self.preload("""
+const { Writable } = require('node:stream');
+const real = process.stdout;
+const out = new Writable({
+  highWaterMark: %d,
+  write(chunk, _encoding, done) {
+    setImmediate(() => {
+      if (%s) this.destroy();
+      else real.write(chunk, () => { done(); this.destroy(); });
+    });
+  }
+});
+Object.defineProperty(process, 'stdout', {value:out});
+""" % (high_water_mark, json.dumps(early)))
+                result = self.run_cli("--version", status=2 if early else 0, env=env)
+                if early:
+                    self.assertIn("stream closed", result.stderr)
+                    self.assertEqual(result.stdout, "")
+                else:
+                    self.assertTrue(result.stdout.strip())
+                    self.assertEqual(result.stderr, "")
 
     def test_alignment_protects_output_and_can_reuse_report(self):
         output = self.work / "timeline.csv"

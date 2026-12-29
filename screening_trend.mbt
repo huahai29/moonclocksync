@@ -102,6 +102,54 @@ fn supported_trend(
 }
 
 ///|
+// A persistent rate change can make just the two observations on the
+// connecting interval look bad. A one-sided majority would then reject
+// an entire healthy tail. Require two independent, well-supported slopes
+// and a bridge consistent with their average before keeping that join.
+fn supported_rate_join(
+  pairs : Array[Pair],
+  left : Int32,
+  right : Int32,
+  limit : Double,
+) -> Bool {
+  let width = 6
+  guard right == left + 1 && left >= width && right + width < pairs.length() else {
+    return false
+  }
+  let start = pairs[left - width]
+  let a = pairs[left]
+  let b = pairs[right]
+  let end = pairs[right + width]
+  let before = a.device_s - start.device_s
+  let after = end.device_s - b.device_s
+  let gap = b.device_s - a.device_s
+  guard before > 0.0 && after > 0.0 && gap > 0.0 else { return false }
+  let first = (a.reference_s - start.reference_s) / before
+  let last = (end.reference_s - b.reference_s) / after
+  let change = (last - first).abs()
+  let threshold = limit * 0.25
+  guard first.is_finite() &&
+    last.is_finite() &&
+    change <= first.min(last) * 0.001 &&
+    change * before.min(after) > 2.0 * limit &&
+    (b.reference_s - a.reference_s - median_pair(first, last) * gap).abs() <=
+    threshold else {
+    return false
+  }
+  for j in 1..<width {
+    let p = pairs[left - j]
+    let q = pairs[right + j]
+    guard (a.reference_s - p.reference_s - first * (a.device_s - p.device_s)).abs() <=
+      threshold &&
+      (q.reference_s - b.reference_s - last * (q.device_s - b.device_s)).abs() <=
+      threshold else {
+      return false
+    }
+  }
+  true
+}
+
+///|
 // A short burst can corrupt two of the three local estimates at a healthy
 // neighbour, while its middle looks locally smooth. Recheck only such clusters.
 fn rescreen_bursts(
@@ -144,6 +192,11 @@ fn rescreen_bursts(
       next += 1
     }
     if first == last {
+      continue
+    }
+    if supported_rate_join(pairs, first, last, limit) {
+      deviations[first] = center
+      deviations[last] = center
       continue
     }
     let begin = if first < reach { 0 } else { first }

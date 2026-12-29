@@ -14,9 +14,11 @@ extern "js" fn open_input(path : String, limit_mib : Int32) -> Input =
   #|   try {
   #|     const a = fs.lstatSync(path, opts);
   #|     if (!a.isFile()) throw Error('expected a regular file, not a symbolic link');
+  #|     if (!a.ino) throw Error('unreliable input file identity');
   #|     const {O_RDONLY,O_NONBLOCK,O_NOFOLLOW} = fs.constants;
   #|     src.fd = fs.openSync(path, O_RDONLY | (O_NONBLOCK ?? 0) | (O_NOFOLLOW ?? 0));
   #|     const check = b => {
+  #|       if (!b.ino) throw Error('unreliable input file identity');
   #|       if (!b.isFile() || b.dev !== a.dev || b.ino !== a.ino || b.size !== a.size ||
   #|           b.mtimeNs !== a.mtimeNs || b.ctimeNs !== a.ctimeNs) throw Error('input changed during read');
   #|     };

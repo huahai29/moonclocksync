@@ -3,10 +3,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism, cpus, release, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
 import { parseArgs } from 'node:util';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -22,6 +23,25 @@ function command(binary, args, cwd, timeout = 120_000) {
   if (result.error) throw result.error;
   if (result.status !== 0) throw Error(binary + ' failed: ' + (result.stderr || result.signal));
   return result;
+}
+
+export function benchmarkArtifact(stdout) {
+  const artifacts = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line))
+    .filter(a => a.$message_type === 'artifact' && a.package === 'huahai29/moonclocksync/tests/benchmark');
+  assert.equal(artifacts.length, 1, 'Expected one benchmark artifact');
+  const file = artifacts[0].path;
+  assert.ok(typeof file === 'string' && file.length > 0, 'Missing benchmark path');
+  return file;
+}
+
+export function separateBaseline(baseline, target) {
+  const info = path => statSync(path, { bigint: true, throwIfNoEntry: false });
+  const a = info(baseline);
+  const b = info(target);
+  if (resolve(baseline) === resolve(target) ||
+      (a && b && (a.ino === 0n || b.ino === 0n || (a.dev === b.dev && a.ino === b.ino)))) {
+    throw Error('Save the baseline under a separate filename');
+  }
 }
 
 // Both trees are paired with exactly the current harness. No installation,
@@ -43,18 +63,20 @@ function build(source, work, label, environment) {
   command(process.execPath, ['scripts/version.mjs'], dir);
   const moon = process.platform === 'win32' ? 'moon.exe' : 'moon';
   const result = command(moon, ['build', '--frozen', '--target', 'js', '--release', '--output-json', 'tests/benchmark'], dir);
-  const artifact = result.stdout.trim().split('\n').map(line => JSON.parse(line)).find(a => a.$message_type === 'artifact');
-  assert.equal(artifact?.package, 'huahai29/moonclocksync/tests/benchmark');
-  return { dir, file: artifact.path, report: { schema: 1, environment, cases: {} } };
+  return { dir, file: benchmarkArtifact(result.stdout), report: { schema: 1, environment, cases: {} } };
 }
 
 function measure({ dir, file, report }, task) {
   const mode = report.environment.mode;
   const start = performance.now();
-  const { stdout, stderr } = command(process.execPath,
-    ['-e', 'require(process.argv[1]);console.error(process.resourceUsage().maxRSS)', file, task, mode], dir, 60_000);
+  // Keep diagnostics on stderr. Read only the two structured stdout records.
+  const child = 'require(process.argv[1]);console.log(JSON.stringify({maxRSS_KiB:process.resourceUsage().maxRSS}))';
+  const { stdout } = command(process.execPath, ['-e', child, file, task, mode], dir, 60_000);
   const ms = performance.now() - start;
-  const data = JSON.parse(stdout);
+  const records = stdout.trim().split(/\r?\n/);
+  assert.equal(records.length, 2, 'Expected workload and resource records');
+  const [data, usage] = records.map(line => JSON.parse(line));
+  assert.ok(Number.isSafeInteger(usage.maxRSS_KiB) && usage.maxRSS_KiB > 0, 'Invalid peak RSS');
   assert.equal(data.task, task);
   report.generator ??= data.generator;
   assert.deepEqual(data.generator, report.generator);
@@ -62,7 +84,7 @@ function measure({ dir, file, report }, task) {
   assert.equal(data.size, row.size);
   assert.equal(data.checked, row.checked);
   row.ms.push(ms);
-  row.maxRSS_KiB.push(Number(stderr.trim()));
+  row.maxRSS_KiB.push(usage.maxRSS_KiB);
 }
 
 // Always derive medians from raw samples, including saved reports.
@@ -126,9 +148,7 @@ function main() {
     suite: sha([...suite, 'scripts/benchmark.mjs'].map(f => readFileSync(join(root, f), 'utf8').replaceAll('\r\n', '\n')).join('\0')),
   };
   const output = join(root, 'artifacts', 'benchmarks');
-  if (baseline && resolve(baseline) === join(output, 'current.json')) {
-    throw Error('Save the baseline under a separate filename');
-  }
+  if (baseline) separateBaseline(baseline, join(output, 'current.json'));
   const saved = baseline && readBaseline(readFileSync(baseline, 'utf8'), environment);
   const work = mkdtempSync(join(tmpdir(), 'mcs-bench-'));
   try {
@@ -161,4 +181,4 @@ function main() {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (isMain(import.meta)) main();

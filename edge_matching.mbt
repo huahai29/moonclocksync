@@ -88,9 +88,10 @@ fn EdgePolicy::new(
   options : EdgeMatchingOptions,
 ) -> EdgePolicy raise ClockError {
   let tolerance_s = tolerance_ms / 1_000.0
-  guard tolerance_ms.is_finite() && tolerance_s > 0.0 else {
+  // A subnormal conversion can round a fraction of a tick up to a full tick.
+  guard tolerance_ms.is_finite() && tolerance_s >= 2.2250738585072014e-308 else {
     raise InvalidInput(
-      "tolerance_ms", "Expected a finite positive tolerance in milliseconds",
+      "tolerance_ms", "Expected a finite positive tolerance in milliseconds that converts to normal seconds",
     )
   }
   guard options.extrapolate_s.is_finite() && options.extrapolate_s >= 0.0 else {
@@ -100,9 +101,9 @@ fn EdgePolicy::new(
   }
   let bound = options.max_rate_ppm.map(ppm => ppm / 1_000_000.0)
   if bound is Some(limit) {
-    guard limit > 0.0 && limit < 1.0 else {
+    guard limit >= 2.2250738585072014e-308 && limit < 1.0 else {
       raise InvalidInput(
-        "max_rate_ppm", "Expected a value between 0 and 1000000",
+        "max_rate_ppm", "Expected a value between 0 and 1000000 with a normal fractional rate",
       )
     }
   } else if options.refine || options.extrapolate_s > 0.0 {
@@ -140,7 +141,9 @@ fn EdgePolicy::joint_limits(
   let noise = (self.tolerance_ms + self.tolerance_ms * 1.0e-9).min(
     0x7fefffffffffffffUL.reinterpret_as_double(),
   )
-  (ppm + ppm * 1.0e-9, noise)
+  // Keep the expanded rate strictly below unity as well.
+  let ceiling = (1_000_000.0.reinterpret_as_uint64() - 1UL).reinterpret_as_double()
+  ((ppm + ppm * 1.0e-9).min(ceiling), noise)
 }
 
 ///|
@@ -316,6 +319,42 @@ pub fn match_edges_configured(
   tolerance_ms : Double,
   options : EdgeMatchingOptions,
 ) -> EdgeMatch raise ClockError {
+  match_edge_data(reference, device, anchors, tolerance_ms, options)
+}
+
+///|
+/// Return the usual match and additional adjacent shifts possible only
+/// with noisy marker times. These satisfy the same chord residual test and
+/// a joint rate envelope, but their observed endpoint slope exceeds the bound.
+/// The extra array is empty without a rate bound. Neither diagnostic changes IDs.
+pub fn match_edges_with_phase_checks(
+  reference : EdgeTrace,
+  device : EdgeTrace,
+  anchors : Array[PulseAnchor],
+  tolerance_ms : Double,
+  options : EdgeMatchingOptions,
+) -> (EdgeMatch, Array[PhaseAlternative]) raise ClockError {
+  let extra = []
+  let matched = match_edge_data(
+    reference,
+    device,
+    anchors,
+    tolerance_ms,
+    options,
+    extra~,
+  )
+  (matched, extra)
+}
+
+///|
+fn match_edge_data(
+  reference : EdgeTrace,
+  device : EdgeTrace,
+  anchors : Array[PulseAnchor],
+  tolerance_ms : Double,
+  options : EdgeMatchingOptions,
+  extra? : Array[PhaseAlternative],
+) -> EdgeMatch raise ClockError {
   let policy = EdgePolicy::new(tolerance_ms, options)
   guard anchors.length() >= 2 else {
     raise InvalidInput(
@@ -343,6 +382,17 @@ pub fn match_edges_configured(
       first.device_pulse - 1 + device.pulse_times.length() - last.device_pulse,
     )
   }
+  // The rounding allowance is for matching only. Report the measured error.
+  let max_residual_ms = inferred.max_residual_s * 1_000.0
+  guard max_residual_ms.is_finite() else {
+    raise CalibrationError("Inferred edge residual overflowed")
+  }
+  let noisy = if options.max_rate_ppm is Some(ppm) && extra is Some(dest) {
+    let (rate, noise) = policy.joint_limits(ppm)
+    Some((rate, noise, dest))
+  } else {
+    None
+  }
   {
     reference: labeled_events(reference, ref_side.ids, "reference"),
     device: labeled_events(device, dev_side.ids, "device"),
@@ -354,7 +404,7 @@ pub fn match_edges_configured(
       max_inferred_residual_ms: if inferred.count == 0 {
         None
       } else {
-        Some((inferred.max_residual_s * 1_000.0).min(tolerance_ms))
+        Some(max_residual_ms)
       },
       intervals,
       phase_alternatives: adjacent_phases(
@@ -362,6 +412,7 @@ pub fn match_edges_configured(
         dev_side,
         policy.tolerance_s,
         policy.bound,
+        noisy?,
       ),
       reference: ref_side.counts(outside_reference),
       device: dev_side.counts(outside_device),

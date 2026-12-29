@@ -38,6 +38,7 @@ fn refine_drift(
   base : ClockModel,
   first_count : Int32,
   options : CalibrationOptions,
+  grid~ : (Array[Pair], ClockModel, Int32, CalibrationOptions) -> ClockModel raise ClockError = fit_grid,
 ) -> ClockModel raise ClockError {
   let train : Array[Pair] = []
   let check : Array[Pair] = []
@@ -52,25 +53,32 @@ fn refine_drift(
   }
   let limit = (train.length() / options.min_window_pulses).min(96)
   let inner_linear = linear_fit(train)
-  let inner = fit_grid(train, inner_linear, first_count, options)
+  let inner = grid(train, inner_linear, first_count, options)
   let mut best = base
   let mut score = model_errors(inner, check)
   let mut full_score = model_errors(base, inliers)
   for n = first_count * 2; n <= limit; n = n * 2 {
-    let trial = fit_grid(train, inner_linear, n, options)
-    // Every fine bin must be supported, even after withholding pulses.
-    // Never bridge an empty region by increasing model flexibility.
-    if trial.correction_knots.length() != n {
-      break
-    }
-    let trial_score = model_errors(trial, check)
-    if !drift_improves(trial_score, score) {
-      break
-    }
-    let full = fit_grid(inliers, linear, n, options)
-    let updated_score = model_errors(full, inliers)
-    if !drift_improves(updated_score, full_score) {
-      break
+    // Failure at a finer density must not discard improvements already
+    // validated on both the holdout and the complete training set.
+    let (trial_score, full, updated_score) = try {
+      let trial = grid(train, inner_linear, n, options)
+      // Every fine bin must be supported, even after withholding pulses.
+      // Never bridge an empty region by increasing model flexibility.
+      if trial.correction_knots.length() != n {
+        break
+      }
+      let trial_score = model_errors(trial, check)
+      if !drift_improves(trial_score, score) {
+        break
+      }
+      let full = grid(inliers, linear, n, options)
+      let updated_score = model_errors(full, inliers)
+      if !drift_improves(updated_score, full_score) {
+        break
+      }
+      (trial_score, full, updated_score)
+    } catch {
+      CalibrationError(_) | InvalidInput(_, _) => break
     }
     best = full
     score = trial_score

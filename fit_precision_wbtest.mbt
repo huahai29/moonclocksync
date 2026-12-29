@@ -72,3 +72,56 @@ test "piecewise medians round only once for subnormal clocks" {
     assert_eq(knot.device_time_s / tick, (i * 8 + 6).to_double())
   }
 }
+
+///|
+// All input and test timestamps are exactly representable. The centroid
+// or the even-sized windows can still land between two ticks at the epoch.
+test "non-unit drift keeps exact 256 Hz observations and independent predictions" {
+  for epoch in [1700000000.0, -1700000000.0] {
+    for rate in [1.0 - 1.0 / 16384.0, 1.0 + 1.0 / 16384.0, 1.0 + 3.0 / 16384.0] {
+      for n in [4, 8, 80, 120] {
+        let xs = Array::makei(n, i => i.to_double() / 256.0)
+        let ys = xs.map(t => epoch + rate * t)
+        let model = calibrate(audit_points(ys), audit_points(xs)).model
+        assert_eq(model.rate, rate)
+        for i in -3..<(n + 7) {
+          let t = i.to_double() / 256.0
+          let expected = epoch + rate * t
+          assert_eq(model.apply(t), expected)
+          assert_eq(model.invert(expected), t)
+        }
+      }
+    }
+  }
+}
+
+///|
+test "zero residual windows preserve an exact line across epoch ticks and JSON replay" {
+  for epoch in [1700000000.0, -1700000000.0] {
+    for rate in [1.0 - 1.0 / 16384.0, 1.0, 1.0 + 1.0 / 16384.0] {
+      let interval = if rate == 1.0 {
+        1.0 + 1.0 / 4194304.0
+      } else {
+        1.0 / 256.0
+      }
+      let xs = Array::makei(97, i => i.to_double() * interval)
+      let ys = xs.map(t => epoch + rate * t)
+      let (r, d) = (audit_points(ys), audit_points(xs))
+      let linear = calibrate(r, d).model
+      let grid = calibrate_piecewise(r, d).model
+      assert_eq(grid.correction_knots.length(), 12)
+      for knot in grid.correction_knots {
+        assert_eq(knot.correction_s, 0.0)
+      }
+      let replay = read_clock_model(Json(grid))
+      for i in -4..<105 {
+        let x = i.to_double() * interval
+        let y = epoch + rate * x
+        assert_eq(linear.apply(x), y)
+        assert_eq(grid.apply(x), y)
+        assert_eq(replay.apply(x), y)
+        assert_eq(replay.invert(y), x)
+      }
+    }
+  }
+}

@@ -1,7 +1,7 @@
 ///|
 priv enum DeliveryState {
   NoTimeline
-  FilePublished
+  FilePublished(String?)
   CheckedBundle(CheckedDirectory)
   StagedBundle(Stage)
 }
@@ -9,7 +9,7 @@ priv enum DeliveryState {
 ///|
 priv struct CommandOptions {
   paths : Array[String]
-  calibration : @clock.CalibrationOptions
+  config_path : String?
   mode : @clock.CalibrationMode
   edge : @clock.EdgeMatchingOptions
   max_error_ms : Double?
@@ -19,6 +19,7 @@ priv struct CommandOptions {
   summary : Bool
   html : Bool
   receipt : Bool
+  reusable_report : Bool
   bundle_out : String?
   mut delivery : DeliveryState
   strict : @clock.AuditPolicy?
@@ -35,6 +36,10 @@ fn parse_number(
   value : String,
   field : String,
 ) -> Double raise @clock.ClockError {
+  // Match the library's MAX_NUMBER_UNITS limit before exponent parsing.
+  guard value.length() <= 4096 else {
+    raise @clock.InvalidInput(field, "Number exceeds 4096 characters")
+  }
   let number = @string.parse_double(value[:]) catch {
     _ => raise @clock.InvalidInput(field, "Expected a finite number")
   }
@@ -73,7 +78,7 @@ fn parse_options(
   let paths : Array[String] = []
   let seen : Map[String, Bool] = Map([])
   let mut mode : @clock.CalibrationMode = Linear
-  let mut config = @clock.CalibrationOptions::default()
+  let mut config_path = None
   let mut edge = @clock.EdgeMatchingOptions::default()
   let mut max_error_ms = None
   let mut portable_output = false
@@ -155,7 +160,8 @@ fn parse_options(
       "--max-error-ms" if accepts_audit || joint || trace =>
         max_error_ms = Some(parse_number(take(arg), arg))
       "--strict" if accepts_audit => strict = true
-      "--events" | "--session" if inspect_saved => {
+      "--events" | "--session" if inspect_saved ||
+        (command == "check-model" && arg == "--session") => {
         let value = take(arg)
         guard !value.trim().is_empty() else {
           raise @clock.InvalidInput(arg, "Missing option value")
@@ -163,12 +169,20 @@ fn parse_options(
         if arg == "--events" {
           event_path = Some(value)
         } else {
+          needs_strict = true
           session_id = Some(value.trim().to_owned())
         }
       }
       "--event" if command == "explain" => {
-        let n = @string.parse_int(take(arg)[:], radix=10) catch {
+        let raw = take(arg)
+        guard !raw.is_empty() && raw.iter().all(c => c >= '0' && c <= '9') else {
+          raise @clock.InvalidInput(arg, "Expected a positive integer")
+        }
+        let n = @string.parse_int(raw[:], radix=10) catch {
           _ => raise @clock.InvalidInput(arg, "Expected a positive integer")
+        }
+        guard n > 0 else {
+          raise @clock.InvalidInput(arg, "Expected a positive integer")
         }
         event_number = Some(n)
       }
@@ -203,8 +217,7 @@ fn parse_options(
         needs_strict = true
         gates = update_gate(gates, arg, take(arg))
       }
-      "--config" if accepts_config =>
-        config = @clock.read_calibration_options(read_json(take(arg)))
+      "--config" if accepts_config => config_path = Some(take(arg))
       "--max-rate-ppm" | "--extrapolate-s" if accepts_edge ||
         ((accepts_audit || probe) && arg == "--max-rate-ppm") => {
         let number = parse_number(take(arg), arg)
@@ -261,7 +274,7 @@ fn parse_options(
   }
   {
     paths,
-    calibration: config,
+    config_path,
     mode,
     edge,
     max_error_ms,
@@ -269,6 +282,7 @@ fn parse_options(
     report_out,
     details,
     receipt,
+    reusable_report: accepts_mode && bundle_out is None,
     summary,
     html,
     bundle_out,
@@ -284,5 +298,17 @@ fn parse_options(
     event_path,
     event_number,
     session_id,
+  }
+}
+
+///|
+// Opening a user-supplied configuration is part of executing the command.
+// The output preflight must have succeeded before any input file is read.
+fn CommandOptions::calibration(
+  self : CommandOptions,
+) -> @clock.CalibrationOptions raise @clock.ClockError {
+  match self.config_path {
+    None => @clock.CalibrationOptions::default()
+    Some(path) => @clock.read_calibration_options(read_json(path))
   }
 }

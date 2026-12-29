@@ -200,3 +200,134 @@ test "timeline streams are sorted snapshots with complete CSV records and one he
     fails_clock_error(() => ignore(timeline_chunks([], invalid, model))),
   )
 }
+
+///|
+test "large sync bounds trim only real padding and stop consuming invalid input" {
+  let prefix = "clock,ignored,id,device_time_s\nA,99,"
+  let padding = " \t".repeat(6000)
+  let exact = "🌕".repeat(64)
+  let marks = "clock,pulse_id,device_time_s\nA,p1,0\nA,p2,1\n"
+  let policy = SyncPolicy::new("A", max_rate_ppm=5, max_error_ms=1)
+  let parts = [
+    prefix, " ", padding, exact, padding, " \t", ",", padding, "0.5", padding, "\n",
+  ]
+  let report = policy.align_chunks(marks, chunk_input(parts))
+  assert_eq(report.events[0].id, exact)
+  assert_eq(report.events[0].aligned_time_s, 0.5)
+  for
+    partial in [
+      prefix + "🌕".repeat(65),
+      prefix + "a" + padding + "b",
+      prefix + "ok,1" + "0".repeat(4096),
+    ] {
+    let mut calls = 0
+    let failed = try {
+      ignore(
+        policy.align_chunks(marks, () => {
+          calls += 1
+          if calls == 1 {
+            Some(partial)
+          } else {
+            raise InvalidInput("unexpected", "late read")
+          }
+        }),
+      )
+      false
+    } catch {
+      InvalidInput("events line 2", _) => true
+      _ => false
+    }
+    assert_true(failed)
+    assert_eq(calls, 1)
+  }
+  // Whitespace can cross a chunk boundary and only later prove internal.
+  assert_true(
+    fails_clock_error(() => {
+      ignore(
+        policy.align_chunks(marks, chunk_input([prefix + "a", padding, "b,1"])),
+      )
+    }),
+  )
+}
+
+///|
+test "dense escaped fields preserve Unicode and embedded BOM across many flushes" {
+  let label = "\u{FEFF}b🌕\"".repeat(1800) + "a".repeat(9000) + "尾\r\n\"\""
+  let out = StringBuilder()
+  write_csv_text(out, label)
+  let escaped = out.to_string()
+  let source = "device_time_s,event\n1," + escaped
+  let expected = label.replace_all(old="\r\n", new="\n")
+  let events = read_log_chunks(
+    chunk_input(["device_time_s,event\n1,", escaped]),
+    require_pulse_id=false,
+  )
+  assert_eq(events[0].label, expected)
+  let pieces = source.iter().map(c => c.to_string())
+  let split = read_log_chunks(() => pieces.next(), require_pulse_id=false)
+  assert_eq(split[0].label, expected)
+  assert_eq(parse_csv(source, "identity")[1].fields[1], label)
+}
+
+///|
+test "every backend reads its exported binary64 times including subnormal values and signed zero" {
+  let values = [
+    0UL, 0x8000000000000000UL, 1UL, 0x8000000000000001UL, 0x0010000000000000UL, 0x7fefffffffffffffUL,
+    0xffefffffffffffffUL, 0x3fefffffffffffffUL, 0x3ff0000000000001UL,
+  ]
+  let mut bits = 0x7b398a67615406ecUL
+  for _ in 0..<8192 {
+    bits = bits ^ (bits << 13)
+    bits = bits ^ (bits >> 7)
+    bits = bits ^ (bits << 17)
+    if bits.reinterpret_as_double().is_finite() {
+      values.push(bits)
+    }
+  }
+  let negative = values[1].reinterpret_as_double()
+  assert_eq(negative.compare(0.0), 0)
+  assert_eq(0.0.compare(negative), 0)
+  assert_eq(negative.to_string(), "0")
+  let rows = values.map(bits => {
+    Event::new(bits.reinterpret_as_double(), label=bits.to_string())
+  })
+  let csv = timeline_csv(rows, [], audit_identity())
+  let returned = read_log(csv)
+  assert_eq(returned.length(), rows.length())
+  for row in returned {
+    // The label carries the original unsigned bit pattern through sorting.
+    let expected = @string.parse_uint64(row.label[:], radix=10)
+    assert_eq(
+      row.time_s.reinterpret_as_uint64(),
+      if expected == 0x8000000000000000UL {
+        0UL
+      } else {
+        expected
+      },
+    )
+  }
+}
+
+///|
+test "duplicate header diagnostics identify the column without copying huge cells" {
+  for name in ["abc", "a\nb", "🌕".repeat(65)] {
+    let input = "device_time_s,pulse_id,\"\{name}\",\"\{name}\"\n1,a,b,c"
+    let issue = try {
+      ignore(read_log(input))
+      ""
+    } catch {
+      InvalidInput(_, msg) => msg
+      _ => ""
+    }
+    let prefix = "Empty or duplicate CSV header at column 4"
+    assert_eq(
+      issue,
+      if name.length() <= 128 {
+        prefix + " " + Json(name).stringify()
+      } else {
+        prefix
+      },
+    )
+    assert_false(issue.contains("\n"))
+  }
+}

@@ -105,6 +105,6 @@ moon test --target js
 - [四探头网络授时](docs/网络授时回放.md)的 107 条留出观测均在预测区间内，仍有 1 条最坏误差上界超出预算。观测一致与精度可保证是两项不同的判断。
 - [手机接收机](docs/手机时钟回放.md)、[飞控](docs/外部时钟回放.md)、[独立求解验证](docs/独立验证.md)与[性能基准](docs/性能基准.md)列出适用范围和复现步骤。
 
-[工程结构](docs/工程结构.md) · [API 兼容性](docs/API兼容性.md) · [本版验收](docs/0.16.1验收.md) · [验证记录](docs/验证记录.md) · [贡献指南](CONTRIBUTING.md) · [路线图](ROADMAP.md)
+[工程结构](docs/工程结构.md) · [API 兼容性](docs/API兼容性.md) · [本版验收](docs/0.16.2验收.md) · [验证记录](docs/验证记录.md) · [贡献指南](CONTRIBUTING.md) · [路线图](ROADMAP.md)
 
 本项目使用 [MIT 许可证](LICENSE)。CSV 状态机改编自 MIT 许可的 [moonplacement](https://github.com/huahai29/moonplacement)，详见[第三方声明](THIRD_PARTY_NOTICES.md)。

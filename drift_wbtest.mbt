@@ -170,3 +170,35 @@ test "full training maximum vetoes an otherwise smoother model" {
   assert_true(rejected.p95_ms < kept.p95_ms)
   assert_true(kept.max_ms < 0.73 && rejected.max_ms > 0.76)
 }
+
+///|
+test "failed finer trial retains the last independently validated density" {
+  let pairs = Array::makei(1200, i => Pair::{
+    id: i.to_string(),
+    device_s: i.to_double(),
+    reference_s: drift_curve(i.to_double()),
+  })
+  let options = CalibrationOptions::default()
+  let line = linear_fit(pairs)
+  let base = fit_grid(pairs, line, 12, options)
+  for fail_at in [24, 48, 96] {
+    for full in [true, false] {
+      let mut failed = false
+      let result = refine_drift(pairs, line, base, 12, options, grid=(
+        data,
+        m,
+        n,
+        opts,
+      ) => {
+        if n == fail_at && (data.length() == pairs.length()) == full {
+          failed = true
+          raise CalibrationError("injected trial failure")
+        }
+        fit_grid(data, m, n, opts)
+      })
+      assert_true(failed)
+      assert_eq(result.correction_knots.length(), fail_at / 2)
+      assert_eq(Json(result), Json(fit_grid(pairs, line, fail_at / 2, options)))
+    }
+  }
+}

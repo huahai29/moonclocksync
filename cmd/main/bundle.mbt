@@ -24,7 +24,7 @@ fn bundle_receipt(csv : Stage) -> Json {
 ///|
 fn deliver_bundle(
   dir : String,
-  command : String,
+  render : () -> String raise @clock.ClockError,
   options : CommandOptions,
 ) -> Unit raise @clock.ClockError {
   let directory = checked_output(dir)
@@ -40,13 +40,13 @@ fn deliver_bundle(
   options.delivery = CheckedBundle(directory)
   let text = {
     errdefer (if options.delivery is StagedBundle(csv) { csv.discard() })
-    render_command(command, options)
+    render()
   }
   match options.delivery {
     // A failed gate still returns its original diagnostics and exit code.
     CheckedBundle(_) => print_report(text, false)
     StagedBundle(csv) => csv.commit_bundle(dir, text, mover)
-    NoTimeline | FilePublished =>
+    NoTimeline | FilePublished(_) =>
       raise @clock.InvalidInput(dir, "Unexpected bundle delivery state")
   }
 }
