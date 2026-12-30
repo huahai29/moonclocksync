@@ -1,4 +1,6 @@
 // Generate self-contained MoonBit version and build provenance; no Git or network needed at runtime.
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 
@@ -23,7 +25,7 @@ const paths = [
 
 const hash = createHash('sha256');
 for (const path of paths) {
-  const contents = readFileSync(new URL(path, root), 'utf8').replace(/\r\n/g, '\n');
+  const contents = readFileSync(join(fileURLToPath(root), path), 'utf8').replace(/\r\n/g, '\n');
   hash.update(`${path}\0`).update(contents).update('\0');
 }
 const digest = hash.digest('hex');

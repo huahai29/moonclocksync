@@ -12,6 +12,7 @@ priv struct ClockGraph {
   edges : Array[Array[ClockArc]]
   times : Map[String, Array[(Double, Int32)]]
   index : Map[(String, UInt64), Int32]
+  mut relaxations_left : Int32
   endpoints : Array[(Int32, Int32)]
 }
 
@@ -61,6 +62,7 @@ fn ClockGraph::build(
     edges: [],
     index: Map([]),
     times: Map([]),
+    relaxations_left: 40_000_000,
     endpoints: [],
   }
   let pulses : Map[String, Int32] = Map([])
@@ -141,7 +143,10 @@ fn cycle_start(prev : Array[Int32]) -> Int32? {
 // Bellman-Ford with a zero-cost source per vertex. Alternate scan order
 // to propagate constraints along chronological chains in either direction.
 // A periodic O(V) predecessor check can stop long before the V-pass bound.
-fn ClockGraph::potentials(self : ClockGraph, exclude? : String) -> Potentials {
+fn ClockGraph::potentials(
+  self : ClockGraph,
+  exclude? : String,
+) -> Potentials raise ClockError {
   let n = self.nodes.length()
   let h = Array::make(n, 0N)
   let prev = Array::make(n, -1)
@@ -162,6 +167,13 @@ fn ClockGraph::potentials(self : ClockGraph, exclude? : String) -> Potentials {
         continue
       }
       active[a] = false
+      // The initial feasibility pass and every exclusion share one budget.
+      self.relaxations_left -= self.edges[a].length()
+      guard self.relaxations_left >= 0 else {
+        raise CalibrationError(
+          "Clock graph exceeded the relaxation budget. Split the recording",
+        )
+      }
       for edge in self.edges[a] {
         if blocked[edge.dest] {
           continue

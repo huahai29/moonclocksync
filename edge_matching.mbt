@@ -45,6 +45,7 @@ pub struct EdgeMatch {
 /// A positive physical rate bound in ppm is required for refinement and
 /// extrapolation. The horizon is in seconds and cannot extend beyond one
 /// adjacent trusted interval on either clock.
+#derive(Eq, Debug)
 pub(all) struct EdgeMatchingOptions {
   refine : Bool
   extrapolate_s : Double

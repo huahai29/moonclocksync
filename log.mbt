@@ -1,4 +1,5 @@
 ///|
+#derive(Eq, Debug)
 pub struct Event {
   pulse_id : String
   time_s : Double
@@ -121,4 +122,20 @@ pub fn read_device_log(
   source~ : String = "input",
 ) -> Array[Event] raise ClockError {
   read_log_chunks(single_chunk(input), source~, require_pulse_id=false)
+}
+
+///|
+/// Make an export-only copy for spreadsheet import. Do not use the escaped
+/// IDs for fitting or for byte-for-byte receipt checks.
+pub fn Event::for_spreadsheet(self : Event) -> Event {
+  fn protect(text : String) -> String {
+    let field = text.trim_start()
+    if !field.is_empty() &&
+      (field[0] == '=' || field[0] == '+' || field[0] == '-' || field[0] == '@') {
+      "'" + text
+    } else {
+      text
+    }
+  }
+  { ..self, pulse_id: protect(self.pulse_id), label: protect(self.label), }
 }

@@ -170,7 +170,9 @@ export function compareApi(previous, current) {
     check(key, before.signature, after.signature);
     if (!before.members) continue;
     check(key + ' private fields', before.privateFields, after.privateFields);
-    check(key + ' #derive', before.derives.join(', '), after.derives.join(', '));
+    // Additional value comparisons and debugging do not remove any old trait.
+    const preserved = after.derives.filter(t => before.derives.includes(t) || !['Eq', '@debug.Debug'].includes(t));
+    check(key + ' #derive', before.derives.join(', '), preserved.join(', '));
     if (!before.signature.endsWith('struct') && before.members.size === after.members.size) {
       check(key + ' variant sequence', [...before.members.keys()].join(', '),
         [...after.members.keys()].join(', '));

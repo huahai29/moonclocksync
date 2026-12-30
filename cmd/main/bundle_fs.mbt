@@ -86,11 +86,23 @@ extern "js" fn bundle_mover() -> BundleMover =
   #|   const cp = process.getBuiltinModule('node:child_process');
   #|   try {
   #|     if (process.platform === 'win32') {
-  #|       const root = process.env.SystemRoot;
-  #|       if (!root || !p.isAbsolute(root)) throw Error('Invalid SystemRoot');
-  #|       const system = p.join(root,'System32');
+  #|       // Locate the OS through two already loaded Windows core modules.
+  #|       // Environment strings must agree but never select the executable.
+  #|       const modules = process.report.getReport().sharedObjects;
+  #|       const moduleDir = name => {
+  #|         const files = modules.filter(x => p.basename(x).toLowerCase() === name);
+  #|         if (files.length !== 1 || !p.isAbsolute(files[0])) throw Error('Unconfirmed SystemRoot');
+  #|         return p.dirname(files[0]);
+  #|       };
+  #|       const system = moduleDir('kernel32.dll');
+  #|       const root = p.dirname(system);
+  #|       if (!/^[A-Za-z]:\\/.test(root) || p.basename(system).toLowerCase() !== 'system32' ||
+  #|           moduleDir('ntdll.dll').toLowerCase() !== system.toLowerCase() ||
+  #|           process.env.SystemRoot?.toLowerCase() !== root.toLowerCase()) throw Error('Invalid SystemRoot');
   #|       const exe = p.join(system,'WindowsPowerShell','v1.0','powershell.exe');
   #|       const required = 'Windows PowerShell and Directory.Move';
+  #|       if (fs.realpathSync.native(exe).toLowerCase() !== exe.toLowerCase() ||
+  #|           fs.lstatSync(exe).isSymbolicLink()) throw Error('Unexpected PowerShell location');
   #|       fs.accessSync(exe,fs.constants.X_OK);
   #|       if (!fs.statSync(exe).isFile()) throw Error('Bundle delivery requires ' + required);
   #|       const move = s => cp.spawnSync(exe,[
@@ -99,7 +111,7 @@ extern "js" fn bundle_mover() -> BundleMover =
   #|         'try { [System.IO.Directory]::Move($env:MCS_FROM,$env:MCS_TO) } ' +
   #|         'catch { $e = $_.Exception.GetBaseException(); ' +
   #|         '[Console]::Error.WriteLine($e.GetType().Name + ": " + $e.Message); exit 1 }'
-  #|       ],{cwd:system,windowsHide:true,stdio:['ignore','ignore','pipe'],encoding:'utf8',env:{
+  #|       ],{timeout:30000,cwd:system,windowsHide:true,stdio:['ignore','ignore','pipe'],encoding:'utf8',env:{
   #|         SystemRoot:root,windir:root,Path:system,MCS_FROM:s.folder,MCS_TO:s.target
   #|       }});
   #|       return {move,required};
@@ -117,7 +129,7 @@ extern "js" fn bundle_mover() -> BundleMover =
   #|       const move = s => cp.spawnSync('/usr/bin/mv',[
   #|         ...flags,'--',
   #|         base+p.basename(s.folder),base+p.basename(s.target)
-  #|       ],{stdio:['ignore','ignore','pipe',s.directory],encoding:'utf8',env:{LC_ALL:'C'}});
+  #|       ],{timeout:30000,stdio:['ignore','ignore','pipe',s.directory],encoding:'utf8',env:{LC_ALL:'C'}});
   #|       return {move,required};
   #|     }
   #|     throw Error('Exclusive bundle directory rename unavailable on this platform');
@@ -140,6 +152,7 @@ extern "js" fn Stage::rename_bundle(
   #|     // Conversely, a different directory can reuse the old source name.
   #|     // Only clean up if the original stage is still there.
   #|     s.renamed = true;
+  #|     if (moved.error?.code === 'ETIMEDOUT') throw Error('Directory rename timed out, outcome unconfirmed');
   #|     const target = exists(s.target);
   #|     if (!ours(target) && ours(exists(s.folder))) {
   #|       s.renamed = false;

@@ -1,6 +1,7 @@
 ///|
 /// InvalidInput identifies the input field and why it was rejected.
 /// CalibrationError indicates that a fit, prediction, or bound failed.
+#derive(Eq, Debug)
 pub(all) suberror ClockError {
   InvalidInput(String, String)
   CalibrationError(String)

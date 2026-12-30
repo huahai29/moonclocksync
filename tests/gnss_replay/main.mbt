@@ -1,14 +1,4 @@
 ///|
-// File access and fixture identity only. No clock arithmetic on the host.
-extern "js" fn snapshot(path : String, digest : String) -> String =
-  #| (path,digest) => {
-  #|   const bytes = process.getBuiltinModule('node:fs').readFileSync(path)
-  #|   if (process.getBuiltinModule('node:crypto').hash("sha256", bytes) !== digest)
-  #|     throw new Error("Wrong GNSS log (SHA-256 mismatch)")
-  #|   return bytes.toString("utf8")
-  #| }
-
-///|
 // Keep the original integer precision and reject a recording whose
 // elapsed time or bias change exceeds our signed nanosecond range.
 fn difference(a : Int64, b : Int64) -> Int64 raise {
@@ -176,16 +166,17 @@ fn experiment(text : String, count : Int32) -> Json raise {
 
 ///|
 fn main {
-  guard @env.args()[2:] is [google, pixel] else {
+  let args = @env.args()
+  guard args.length() >= 2 && args[2:] is [google, pixel] else {
     abort("Expected Google August 2016 and Pixel 6 raw log paths")
   }
-  let a = snapshot(
-    google, "6ea0654a8ce54750ca29fbbe9d6aaf4a15d5c27391c48fb77402e3ec63048f6f",
-  )
-  let b = snapshot(
-    pixel, "d66f948569fc3c857ec88ed6214ac2c0172007587eeff27a232e073982c43858",
-  )
   try {
+    let a = @fixture.read(
+      google, "6ea0654a8ce54750ca29fbbe9d6aaf4a15d5c27391c48fb77402e3ec63048f6f",
+    )
+    let b = @fixture.read(
+      pixel, "d66f948569fc3c857ec88ed6214ac2c0172007587eeff27a232e073982c43858",
+    )
     let result : Json = {
       "generator": @clock.provenance_json(),
       "google": experiment(a, 207),

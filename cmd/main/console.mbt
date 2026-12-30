@@ -50,7 +50,10 @@ extern "js" fn print_report(message : String, published : Bool) -> Unit =
 extern "js" fn print_error(message : String) -> Unit =
   #| message => {
   #|   process.stderr.on('error', () => { process.exitCode = 2; });
-  #|   process.stderr.write(message + '\n');
+  #|   const safe = message.slice(0,4096).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+  #|     c => JSON.stringify(c).slice(1,-1).startsWith('\\') ? JSON.stringify(c).slice(1,-1) :
+  #|       '\\u' + c.charCodeAt(0).toString(16).padStart(4,'0'));
+  #|   process.stderr.write(safe + (message.length > 4096 ? '…' : '') + '\n');
   #| }
 
 ///|

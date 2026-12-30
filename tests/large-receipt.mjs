@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const built = spawnSync('moon', ['build', '--target', 'js', '--release', 'cmd/main'], {
+const built = spawnSync(process.env.MOON || 'moon', ['build', '--target', 'js', '--release', 'cmd/main'], {
   cwd: root, encoding: 'utf8', timeout: 120_000,
 });
 assert.equal(built.status, 0, built.stderr);

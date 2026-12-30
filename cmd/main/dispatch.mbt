@@ -128,7 +128,13 @@ fn prepare_json(
             "Only \{trusted} trusted and \{inferred} inferred pairs. Alignment needs at least three pairs. Run match-edges for diagnostics.",
           )
         }
-        align(result.reference, result.device, output, options, matching~)
+        align(
+          result.reference,
+          result.device,
+          output,
+          options,
+          matching=(result, matching),
+        )
       }
     }
     ("apply", [model_path, device_path, output]) =>

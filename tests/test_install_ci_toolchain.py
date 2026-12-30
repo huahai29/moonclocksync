@@ -12,6 +12,16 @@ import install_ci_toolchain as ci
 
 
 class ToolchainTest(unittest.TestCase):
+    def test_member_paths_are_validated_before_unpacking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sdk.zip"
+            with ci.zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("bin/example", b"fixture")
+                archive.writestr("../outside", b"fixture")
+            with self.assertRaisesRegex(ValueError, "Unsafe"):
+                ci.unpack(path, Path(tmp) / "home")
+            self.assertFalse((Path(tmp) / "home/bin/example").exists())
+
     def test_reviewed_version_and_platforms(self):
         self.assertEqual(ci.VERSION, (Path(ci.__file__).parents[1] / ".moonbit-version").read_text().strip())
         with patch.object(ci, "download") as download:

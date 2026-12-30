@@ -2,6 +2,10 @@
 # the package. Keep ad hoc input files, reports and bundle directories private.
 /*
 !/*.mbt
+/*_test.mbt
+/*_wbtest.mbt
+/*_bbtest.mbt
+!/.moonbit-version
 !/pkg.generated.mbti
 !/CHANGELOG.md
 !/CONTRIBUTING.md
@@ -19,6 +23,9 @@
 !/cmd/main/
 /cmd/main/*
 !/cmd/main/*.mbt
+/cmd/main/*_test.mbt
+/cmd/main/*_wbtest.mbt
+/cmd/main/*_bbtest.mbt
 !/cmd/main/moon.pkg
 !/cmd/main/pkg.generated.mbti
 !/examples/

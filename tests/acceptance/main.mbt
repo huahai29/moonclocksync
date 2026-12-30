@@ -29,7 +29,24 @@ fn evaluate(
   policy : @clock.AuditPolicy,
   training? : (Array[@clock.Event], Array[@clock.Event]),
 ) -> @clock.AuditStatus raise {
-  @clock.audit_events(model, r, d, [sample(t)], policy, training?).report.status
+  let report = @clock.audit_events(model, r, d, [sample(t)], policy, training?).report
+  if report.status == Insufficient {
+    let expected = if policy.max_rate_ppm is None {
+      "rate_bound_missing"
+    } else if training is Some((a, _)) {
+      if a.length() == 8 {
+        "evidence_reused"
+      } else {
+        "training_discontinuity"
+      }
+    } else if r[1].pulse_id != d[1].pulse_id {
+      "too_few_shared"
+    } else {
+      "unverified_events"
+    }
+    assert_true(report.reasons.contains(expected))
+  }
+  report.status
 }
 
 ///|

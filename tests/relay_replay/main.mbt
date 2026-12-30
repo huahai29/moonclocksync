@@ -1,14 +1,8 @@
 ///|
-// Inputs are raw local rising edges. The middle device observes both
-// training phases. No event from the other two phases enters the graph.
-extern "js" fn read_csv(path : String) -> String =
-  #| path => process.getBuiltinModule('node:fs').readFileSync(path, 'utf8')
-
-///|
 fn replay(folder : String) -> Json raise {
-  let ni = @clock.read_log(read_csv("\{folder}/nidq.csv"))
-  let a = @clock.read_log(read_csv("\{folder}/probe00.csv"))
-  let b = @clock.read_log(read_csv("\{folder}/probe01.csv"))
+  let ni = @clock.read_log(@fixture.ibl(folder, "nidq"))
+  let a = @clock.read_log(@fixture.ibl(folder, "probe00"))
+  let b = @clock.read_log(@fixture.ibl(folder, "probe01"))
   let n = ni.length()
   assert_true(n == 4774 || n == 4648)
   assert_eq(a.length(), n)
@@ -126,7 +120,8 @@ fn replay(folder : String) -> Json raise {
 
 ///|
 fn main {
-  guard @env.args()[2:] is [folder] else {
+  let args = @env.args()
+  guard args.length() >= 2 && args[2:] is [folder] else {
     abort("Expected an IBL fixture directory")
   }
   println(replay(folder).stringify(indent=2)) catch {

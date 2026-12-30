@@ -24,6 +24,7 @@ fn example() -> Json raise {
     anchor_error_ms=0.05,
   )
   assert_eq(report.status, Passed)
+  assert_eq(report.nodes[0].to_json(), Json(report.nodes[0]))
   let result = report.delays[0]
   let low = result.lower_ms.unwrap()
   let high = result.upper_ms.unwrap()

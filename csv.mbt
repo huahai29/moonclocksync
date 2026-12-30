@@ -111,6 +111,9 @@ fn CsvCell::append(
   row : Int32,
 ) -> Unit raise ClockError {
   let limit = self.limit
+  guard limit != 0 || self.used + part.length() <= 4_194_304 else {
+    raise InvalidInput(source, "CSV field exceeds 4194304 UTF-16 code units")
+  }
   if limit == 0 || (!self.trailing && self.used + part.length() <= limit) {
     self.text.push(part)
     self.used += part.length()
@@ -351,6 +354,12 @@ fn[Schema] read_csv_rows(
             if keep.contains(name) {
               columns.set(name, columns.length())
             }
+          }
+          // Preserve the more specific duplicate-column diagnostic first.
+          if row.fields.iter().any(s => s.length() > 65536) {
+            raise InvalidInput(
+              source, "CSV header name exceeds 65536 UTF-16 code units",
+            )
           }
           width = row.width
           layout = Some(header(columns))

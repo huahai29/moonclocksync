@@ -12,9 +12,7 @@ fn owner_record(
   guard pid > 0 &&
     !identity.has_suffix(":0") &&
     !folder.has_suffix(":0") &&
-    name.length() <= 255 &&
-    windows_component(name) &&
-    !name.iter().any(c => c is ('\u{7F}' | '\u{2028}' | '\u{2029}')) else {
+    windows_component(name) else {
     return ""
   }
   match kind {
@@ -83,6 +81,7 @@ extern "js" fn inspect_owner(
   #|     const source = p.join(payloadDir,'timeline.csv');
   #|     const m = stat(marker);
   #|     if (!m) return 'missing';
+  #|     if (process.getuid && (m.uid !== BigInt(process.getuid()) || m.uid !== folder.uid)) return 'unverified';
   #|     if (!m.isFile() || m.ino === 0n || m.nlink !== 1n ||
   #|         !m.size || m.size > 2048n) return 'unverified';
   #|     const staged = stat(source);

@@ -4,6 +4,10 @@ fn select_source(
   session : String?,
 ) -> (@clock.AuditSource, Map[String, @clock.AuditSource]) raise @clock.ClockError {
   if session is Some(id) {
+    if value is Object(fields) && !fields.contains("sessions") {
+      let source = @clock.read_session_source(value, id)
+      return (source, Map([(id, source)]))
+    }
     let models = @clock.read_session_sources(value)
     guard models.get(id) is Some(selected) else {
       raise @clock.InvalidInput("session", "Model has no session \{id}")

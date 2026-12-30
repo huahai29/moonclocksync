@@ -17,6 +17,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+if not __debug__:
+    raise RuntimeError("Tests require Python assertions. Remove -O and PYTHONOPTIMIZE.")
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -255,7 +258,13 @@ def verify_piecewise_and_holdouts(work: Path) -> None:
     applied_csv = work / "probe-applied.csv"
     run_cli("apply", report_json, probe_events, applied_csv)
     with applied_csv.open(encoding="utf-8", newline="") as handle:
-        applied_rows = {r["event"]: float(r["aligned_time_s"]) for r in csv.DictReader(handle)}
+        records = list(csv.DictReader(handle))
+    expected_rows = [(-20.0, "before"), (120.5, "middle"), (270.0, "after"), *frames]
+    if [(float(r["device_time_s"]), r["event"]) for r in records] != sorted(expected_rows, key=lambda row: row[0]):
+        raise AssertionError("apply changed row count, device times, labels or order")
+    applied_rows = {r["event"]: float(r["aligned_time_s"]) for r in records}
+    if len(applied_rows) != len(expected_rows):
+        raise AssertionError("duplicate event label")
 
     exp_before = float(knot_img(expected_knots[0]) + (Fraction(-20) - expected_knots[0][0]) * start_rate)
     exp_after = float(knot_img(expected_knots[-1]) + (Fraction(270) - expected_knots[-1][0]) * end_rate)

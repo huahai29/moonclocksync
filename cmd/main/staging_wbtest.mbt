@@ -81,3 +81,31 @@ test "directory delivery binds both identities and preserves untyped v1 records"
   assert_eq(owner_record(709, "out", "5:0", "5:12", "directory"), "")
   assert_eq(owner_record(709, "out", "5:81", "5:0", "directory"), "")
 }
+
+///|
+test "local file names and JSON budgets are checked before host access" {
+  for name in ["C:\\data\\x.csv", "../data/x", "./a.csv", "d:/data"] {
+    assert_true(windows_local(name))
+  }
+  for
+    name in [
+      "//server/share",
+      "a.csv:extra",
+      "x:y",
+      "C:local",
+      "x\u{2028}x",
+      "x\u{7F}",
+      "x".repeat(256),
+    ] {
+    assert_false(windows_local(name))
+  }
+  check_json_budget("sample", "[\"\\\"{{{{\"]", budget=1)
+  for bad in ["[".repeat(65), "]"] {
+    let result = Ok(check_json_budget("sample", bad)) catch { e => Err(e) }
+    assert_true(result is Err(_))
+  }
+  assert_true(
+    (Ok(check_json_budget("sample", "[0,0]", budget=1)) catch { e => Err(e) })
+    is Err(_),
+  )
+}

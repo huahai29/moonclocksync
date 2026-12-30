@@ -1,5 +1,6 @@
 ///|
 /// A named event on one continuous device clock. IDs are unique per batch.
+#derive(Eq, Debug)
 pub(all) struct ClockEvent {
   id : String
   clock : String
@@ -67,6 +68,7 @@ pub fn sync_clocks(
 
 ///|
 /// Named parameters avoid swapping the rate limit with the time budget.
+#derive(Eq, Debug)
 pub struct SyncPolicy {
   reference : String
   max_rate_ppm : Double

@@ -1,11 +1,4 @@
 ///|
-// Optional local replay of the CSVs produced by scripts/fetch_ibl_pulses.py.
-// Only the file read crosses the host boundary. The original IDs stay outside
-// the matcher so they can independently identify every false pairing.
-extern "js" fn read_csv(path : String) -> String =
-  #| path => process.getBuiltinModule('node:fs').readFileSync(path, 'utf8')
-
-///|
 fn inject(
   input : Array[@clock.Event],
   reference : Bool,
@@ -37,8 +30,8 @@ fn inject(
 
 ///|
 fn replay(folder : String) -> Json raise {
-  let reference = @clock.read_log(read_csv("\{folder}/probe01.csv"))
-  let device = @clock.read_log(read_csv("\{folder}/probe00.csv"))
+  let reference = @clock.read_log(@fixture.ibl(folder, "probe01"))
+  let device = @clock.read_log(@fixture.ibl(folder, "probe00"))
   let n = reference.length()
   assert_true(n == 4774 || n == 4648)
   assert_eq(device.length(), n)
@@ -108,7 +101,8 @@ fn replay(folder : String) -> Json raise {
 
 ///|
 fn main {
-  guard @env.args()[2:] is [folder] else {
+  let args = @env.args()
+  guard args.length() >= 2 && args[2:] is [folder] else {
     abort("Usage: moon run --target js tests/ibl_replay -- IBL_FOLDER")
   }
   println(replay(folder).stringify(indent=2)) catch {

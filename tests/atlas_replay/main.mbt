@@ -1,28 +1,4 @@
 ///|
-// Only disk access and the expected file digest cross the host boundary.
-extern "js" fn read_timing(path : String, digest : String) -> String =
-  #| (path, digest) => {
-  #|   const fs = process.getBuiltinModule("node:fs");
-  #|   const crypto = process.getBuiltinModule("node:crypto");
-  #|   const raw = Buffer.alloc(43310 + 1);
-  #|   const fd = fs.openSync(path, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
-  #|   let used = 0;
-  #|   try {
-  #|     if (!fs.fstatSync(fd).isFile()) throw new Error("Expected a regular file");
-  #|     while (used < raw.length) {
-  #|       const n = fs.readSync(fd, raw, used, raw.length - used, null);
-  #|       if (!n) break;
-  #|       used += n;
-  #|     }
-  #|   } finally { fs.closeSync(fd); }
-  #|   if (used !== raw.length - 1) throw new Error("Unexpected Atlas fixture length");
-  #|   const data = raw.subarray(0, used);
-  #|   if (crypto.createHash("sha256").update(data).digest("hex") !== digest)
-  #|     throw new Error("Unexpected Atlas timing fixture");
-  #|   return data.toString("ascii");
-  #| }
-
-///|
 const RATE : Double = 100.0
 
 ///|
@@ -298,10 +274,13 @@ fn matches_baseline(report : Json) -> Bool {
 
 ///|
 fn main {
-  guard @env.args()[2:] is [folder] else {
+  let args = @env.args()
+  guard args.length() >= 2 && args[2:] is [folder] else {
     abort("Expected a RIPE Atlas fixture directory")
   }
-  let text = read_timing("\{folder}/timing.json", DIGEST)
+  let text = @fixture.read("\{folder}/timing.json", DIGEST, limit=43310) catch {
+    e => abort("Atlas: \{e}")
+  }
   let report = replay(@json.from_json(@json.parse(text))) catch {
     _ => abort("Invalid RIPE Atlas replay")
   }

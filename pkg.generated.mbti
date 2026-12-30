@@ -41,6 +41,8 @@ pub fn match_edges_configured(EdgeTrace, EdgeTrace, Array[PulseAnchor], Double, 
 
 pub fn match_edges_with_phase_checks(EdgeTrace, EdgeTrace, Array[PulseAnchor], Double, EdgeMatchingOptions) -> (EdgeMatch, Array[PhaseAlternative]) raise ClockError
 
+pub fn near_training_pulse(ArrayView[Event], ArrayView[Event], resolution_s~ : Double) -> Bool raise ClockError
+
 pub fn plan_sync(Double, Double, Double, anchor_error_ms? : Double, model_margin_ms? : Double, max_consecutive_losses? : Int32, min_shared? : Int32, markers? : Int32) -> SyncPlan raise ClockError
 
 pub fn probe_edges(EdgeTrace, EdgeTrace, Double, min_shared? : Int32, anchor_error_ms? : Double, required? : Array[PulseAnchor]) -> PairingSearch raise ClockError
@@ -50,6 +52,8 @@ pub fn provenance_json() -> @json.Json
 pub fn read_audit_source(@json.Json) -> AuditSource raise ClockError
 
 pub fn read_calibration_options(@json.Json) -> CalibrationOptions raise ClockError
+
+pub fn read_clock_marks_at(String, source~ : String) -> Array[(ClockMark, Int32)] raise ClockError
 
 pub fn read_clock_marks_with_lines(String) -> Array[(ClockMark, Int32)] raise ClockError
 
@@ -73,6 +77,8 @@ pub fn read_session_log(String, source? : String) -> SessionLog raise ClockError
 
 pub fn read_session_log_chunks(() -> String? raise ClockError, source? : String) -> SessionLog raise ClockError
 
+pub fn read_session_source(@json.Json, String) -> AuditSource raise ClockError
+
 pub fn read_session_sources(@json.Json) -> Map[String, AuditSource] raise ClockError
 
 pub fn sync_clocks(ArrayView[ClockMark], ArrayView[ClockEvent], String, Double, Double, anchor_error_ms? : Double) -> JointReport raise ClockError
@@ -90,6 +96,7 @@ pub fn verify_configured(Array[Event], Array[Event], CalibrationOptions) -> Veri
 pub fn version() -> String
 
 // Errors
+#derive(Eq, @debug.Debug)
 pub(all) suberror ClockError {
   InvalidInput(String, String)
   CalibrationError(String)
@@ -204,6 +211,7 @@ pub struct CalibrationCoverage {
 }
 pub fn CalibrationCoverage::to_json(Self) -> @json.Json
 
+#derive(Eq, @debug.Debug)
 pub(all) enum CalibrationMode {
   Linear
   Piecewise
@@ -245,6 +253,7 @@ pub struct ClockContinuity {
 }
 pub fn ClockContinuity::to_json(Self) -> @json.Json
 
+#derive(Eq, @debug.Debug)
 pub(all) struct ClockEvent {
   id : String
   clock : String
@@ -273,6 +282,7 @@ pub struct ClockHealth {
 }
 pub fn ClockHealth::to_json(Self) -> @json.Json
 
+#derive(Eq, @debug.Debug)
 pub(all) struct ClockMark {
   clock : String
   pulse_id : String
@@ -342,6 +352,7 @@ pub struct EdgeMatch {
   device : Array[Event]
   report : EdgeMatchReport
 }
+pub fn EdgeMatch::align(Self, mode? : CalibrationMode, options? : CalibrationOptions, policy? : AuditPolicy, evidence? : (Array[Event], Array[Event])) -> LogAlignment raise ClockError
 
 #derive(@json.ToJson)
 pub struct EdgeMatchCounts {
@@ -366,6 +377,7 @@ pub struct EdgeMatchReport {
 }
 pub fn EdgeMatchReport::to_json(Self) -> @json.Json
 
+#derive(Eq, @debug.Debug)
 pub(all) struct EdgeMatchingOptions {
   refine : Bool
   extrapolate_s : Double
@@ -396,11 +408,13 @@ pub struct ErrorSummary {
 }
 pub fn ErrorSummary::to_json(Self) -> @json.Json
 
+#derive(Eq, @debug.Debug)
 pub struct Event {
   pulse_id : String
   time_s : Double
   label : String
 }
+pub fn Event::for_spreadsheet(Self) -> Self
 pub fn Event::new(Double, pulse_id? : String, label? : String) -> Self raise ClockError
 
 #derive(@json.ToJson)
@@ -577,6 +591,7 @@ pub struct NetworkNode {
   time_s : Double?
   pulse_id : String?
 }
+pub fn NetworkNode::to_json(Self) -> @json.Json
 
 #derive(@json.ToJson)
 pub struct NetworkReport {
@@ -693,6 +708,7 @@ pub struct SyncPlan {
 }
 pub fn SyncPlan::to_json(Self) -> @json.Json
 
+#derive(Eq, @debug.Debug)
 pub struct SyncPolicy {
   reference : String
   max_rate_ppm : Double

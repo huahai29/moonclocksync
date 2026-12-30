@@ -1,16 +1,4 @@
 ///|
-// Host access is limited to reading and checking the pinned fixture.
-extern "js" fn read_snapshot(path : String) -> String =
-  #| path => {
-  #|   const data = process.getBuiltinModule("node:fs").readFileSync(path)
-  #|   const hash = process.getBuiltinModule("node:crypto").hash("sha256", data)
-  #|   if (hash !== "92dcfa3af2b786ae3eb9cd5c657dbe96f8431fc4dc49aefd1f6aea888eea0458") {
-  #|     throw new Error("Expected Nominal PX4 GPS fixture (SHA-256 mismatch)")
-  #|   }
-  #|   return data.toString("utf8")
-  #| }
-
-///|
 // This fixture contains only unquoted numeric fields. Preserve original
 // acquisition order and subtract the first epoch in integer microseconds.
 fn decode(text : String) -> (Array[@clock.Event], Array[@clock.Event]) raise {
@@ -167,10 +155,17 @@ fn replay(text : String) -> Json raise {
 
 ///|
 fn main {
-  guard @env.args()[2:] is [path] else {
+  let args = @env.args()
+  guard args.length() >= 2 && args[2:] is [path] else {
     abort("Usage: moon run --target js tests/px4_replay -- GPS.csv")
   }
-  println(replay(read_snapshot(path)).stringify(indent=2)) catch {
+  println(
+    replay(
+      @fixture.read(
+        path, "92dcfa3af2b786ae3eb9cd5c657dbe96f8431fc4dc49aefd1f6aea888eea0458",
+      ),
+    ).stringify(indent=2),
+  ) catch {
     error => abort("PX4 replay failed: \{error}")
   }
 }

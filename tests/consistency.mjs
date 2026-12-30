@@ -3,11 +3,12 @@
  * Cross-platform consistency manifest for MoonClockSync.
  *
  * Runs the same deterministic fixture suite on every CI operating system and
- * records canonical digests (LF newlines, sorted JSON keys, 15 significant
- * digits for floating-point numbers) plus raw byte digests.
+ * records canonical digests (LF newlines, sorted JSON keys, round-trip
+ * binary64 values) plus raw byte digests.
  */
 
 import assert from 'node:assert/strict';
+import { canonicalCsv, fixtureDigest } from './fixture-digest.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -17,20 +18,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const artifacts = join(root, 'artifacts', 'consistency');
-const SIGNIFICANT = 15;
 const moon = process.env.MOON || (process.platform === 'win32' ? 'moon.exe' : 'moon');
 
 const digest = text => createHash('sha256').update(text, 'utf8').digest('hex');
-
-function canonicalNumber(text) {
-  const value = Number(text);
-  if (!Number.isFinite(value)) return text.trim();
-  return Number(value.toPrecision(SIGNIFICANT)).toString();
-}
-
-function normalizeLineEndings(text) {
-  return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-}
 
 function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
@@ -40,50 +30,9 @@ function canonicalJson(value) {
   }
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return JSON.stringify(String(value));
-    return Number(value.toPrecision(SIGNIFICANT)).toString();
+    return value.toString();
   }
   return JSON.stringify(value);
-}
-
-function canonicalCsv(text) {
-  const lines = normalizeLineEndings(text).trimEnd().split('\n');
-  return lines
-    .map((line, index) => {
-      if (index === 0) return line;
-      const fields = [];
-      let cell = '';
-      let quoted = false;
-      for (let i = 0; i < line.length; i += 1) {
-        const ch = line[i];
-        if (quoted) {
-          if (ch === '"' && line[i + 1] === '"') {
-            cell += '""';
-            i += 1;
-          } else if (ch === '"') {
-            quoted = false;
-            cell += ch;
-          } else {
-            cell += ch;
-          }
-        } else if (ch === '"') {
-          quoted = true;
-          cell += ch;
-        } else if (ch === ',') {
-          fields.push(cell);
-          cell = '';
-        } else {
-          cell += ch;
-        }
-      }
-      fields.push(cell);
-      // Columns 0 (aligned_time_s) and 2 (device_time_s) are numeric.
-      if (fields.length >= 3) {
-        fields[0] = canonicalNumber(fields[0]);
-        fields[2] = canonicalNumber(fields[2]);
-      }
-      return fields.join(',');
-    })
-    .join('\n');
 }
 
 function runCli(...args) {
@@ -144,8 +93,8 @@ function collect() {
         csv: digest(canonicalCsv(exRawCsv)),
       },
       raw_sha256: {
-        json: digest(normalizeLineEndings(exRawJson)),
-        csv: digest(normalizeLineEndings(exRawCsv)),
+        json: digest(exRawJson),
+        csv: digest(exRawCsv),
       },
       metrics: {
         drift_ppm: exReport.drift_ppm,
@@ -166,8 +115,8 @@ function collect() {
         csv: digest(canonicalCsv(autoRawCsv)),
       },
       raw_sha256: {
-        json: digest(normalizeLineEndings(autoRawJson)),
-        csv: digest(normalizeLineEndings(autoRawCsv)),
+        json: digest(autoRawJson),
+        csv: digest(autoRawCsv),
       },
       metrics: {
         drift_ppm: autoReport.drift_ppm,
@@ -192,8 +141,8 @@ function collect() {
         csv: digest(canonicalCsv(applyRawCsv)),
       },
       raw_sha256: {
-        json: digest(normalizeLineEndings(applyRawJson)),
-        csv: digest(normalizeLineEndings(applyRawCsv)),
+        json: digest(applyRawJson),
+        csv: digest(applyRawCsv),
       },
       metrics: {
         applied_rows: applyReport.applied_rows,
@@ -210,7 +159,7 @@ function collect() {
         csv: null,
       },
       raw_sha256: {
-        json: digest(normalizeLineEndings(verRawJson)),
+        json: digest(verRawJson),
         csv: null,
       },
       metrics: {
@@ -239,8 +188,8 @@ function collect() {
         csv: digest(canonicalCsv(edgeRawCsv)),
       },
       raw_sha256: {
-        json: digest(normalizeLineEndings(edgeRawJson)),
-        csv: digest(normalizeLineEndings(edgeRawCsv)),
+        json: digest(edgeRawJson),
+        csv: digest(edgeRawCsv),
       },
       metrics: {
         trusted_pairs: edgeReport.matching.trusted_pairs,
@@ -259,7 +208,7 @@ function collect() {
     entries.push({
       name: 'examples-check-model',
       canonical_sha256: { json: digest(canonicalJson(checked)), csv: null },
-      raw_sha256: { json: digest(normalizeLineEndings(checkRaw)), csv: null },
+      raw_sha256: { json: digest(checkRaw), csv: null },
       metrics: {
         matched_pulses: checked.matched_pulses,
         exceeded_pulses: checked.exceeded_pulses,
@@ -280,8 +229,8 @@ function collect() {
           csv: csv === null ? null : digest(canonicalCsv(csv)),
         },
         raw_sha256: {
-          json: digest(normalizeLineEndings(raw)),
-          csv: csv === null ? null : digest(normalizeLineEndings(csv)),
+          json: digest(raw),
+          csv: csv === null ? null : digest(csv),
         },
         metrics: metrics(value),
       });
@@ -345,11 +294,7 @@ function collect() {
       node: process.version,
       moonc: readToolchainPin(),
       fixtures: entries,
-      canonical_sha256: digest(
-        entries
-          .map(e => `${e.name}:${e.canonical_sha256.json}:${e.canonical_sha256.csv ?? 'none'}`)
-          .join('|'),
-      ),
+      canonical_sha256: fixtureDigest(entries),
     };
     const file = join(artifacts, `manifest-${process.platform}-${process.arch}.json`);
     writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');

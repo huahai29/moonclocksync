@@ -17,8 +17,7 @@ extern "js" fn distinct_outputs(
 ) -> String =
   #| (a, b) => {
   #|   if (!a.same(a.original,b.original)) return '';
-  #|   const key = s => process.platform === 'win32' || process.platform === 'darwin'
-  #|     ? s.normalize('NFC').toUpperCase() : s;
+  #|   const key = s => s.normalize('NFC').toUpperCase();
   #|   return key(a.name) === key(b.name) ? 'CSV and report need distinct paths' : '';
   #| }
 

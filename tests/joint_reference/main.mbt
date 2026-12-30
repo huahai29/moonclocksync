@@ -92,7 +92,9 @@ fn check_case(
   )
   assert_eq(Json(snapshot.align(events)), Json(result))
   if conflict || d[0][1] == inf || d[0][2] == inf {
+    assert_eq(result.status, Insufficient)
     let refused = snapshot.explain(events[0])
+    assert_eq(refused.report.status, Insufficient)
     assert_eq(refused.report.reason, result.reason)
     assert_true(refused.lower_path.is_empty() && refused.upper_path.is_empty())
     assert_eq(
@@ -109,7 +111,11 @@ fn check_case(
   assert_eq(result.events.length(), events.length())
   let mut passed = true
   let by_id = Map([])
-  for e in result.events {
+  for i, e in result.events.iter2() {
+    if i > 0 {
+      let prev = result.events[i - 1]
+      assert_true((prev.aligned_time_s, prev.id) < (e.aligned_time_s, e.id))
+    }
     by_id.set(e.id, e)
   }
   for i in marks.length()..<n {
@@ -134,6 +140,18 @@ fn check_case(
         let b = path[j]
         if a.time_s is Some(x) && b.time_s is Some(y) {
           assert_eq(a.clock, b.clock)
+          // Internal time edges join neighboring readings, never skip a mark.
+          if j > 1 && j < path.length() - 1 {
+            assert_false(
+              marks
+              .iter()
+              .any(m => {
+                Some(m.clock) == a.clock &&
+                m.time_s > x.min(y) &&
+                m.time_s < x.max(y)
+              }),
+            )
+          }
           let diff = ((y - x) * 8).to_int()
           weight += diff +
             (if drift && a.clock != Some("A") { diff.abs() / 2 } else { 0 })

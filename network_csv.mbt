@@ -19,6 +19,7 @@ fn network_columns(
 ///|
 fn read_clock_marks(
   marks_csv : String,
+  source~ : String = "marks",
   limit~ : Int32 = 512,
   record_lines? : Array[Int32],
 ) -> Array[ClockMark] raise ClockError {
@@ -26,9 +27,9 @@ fn read_clock_marks(
   let keys = ["clock", "pulse_id", "device_time_s"]
   read_csv_rows(
     single_chunk(marks_csv),
-    "marks",
+    source,
     keys + ["session_id"],
-    cols => network_columns(cols, keys, "marks"),
+    cols => network_columns(cols, keys, source),
     (idx, cells, here) => {
       guard marks.length() < limit else {
         raise InvalidInput(here, "Too many marks")
@@ -51,8 +52,22 @@ fn read_clock_marks(
 pub fn read_clock_marks_with_lines(
   marks_csv : String,
 ) -> Array[(ClockMark, Int32)] raise ClockError {
+  read_clock_marks_at(marks_csv, source="marks")
+}
+
+///|
+/// Like read_clock_marks_with_lines, retaining the caller's input name in errors.
+pub fn read_clock_marks_at(
+  marks_csv : String,
+  source~ : String,
+) -> Array[(ClockMark, Int32)] raise ClockError {
   let lines : Array[Int32] = []
-  let marks = read_clock_marks(marks_csv, limit=2048, record_lines=lines)
+  let marks = read_clock_marks(
+    marks_csv,
+    source~,
+    limit=2048,
+    record_lines=lines,
+  )
   Array::makei(marks.length(), i => (marks[i], lines[i]))
 }
 

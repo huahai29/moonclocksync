@@ -86,6 +86,16 @@ fn clock_health(
       u.micros(times[a.pulse_id].0) -
       (u.micros(b.time_s) - u.micros(a.time_s))
     }
+    fn interval_fault(
+      a : ClockMark,
+      b : ClockMark,
+      behind : Bool,
+      excess : @bigint.BigInt,
+    ) -> Unit {
+      // An optional display overflow must not erase a contradiction.
+      let ms = Some(u.display(excess, 1000, upper=false)) catch { _ => None }
+      record(a, b, if behind { "device_behind" } else { "device_ahead" }, ms)
+    }
     let first = common[0]
     let last = common[common.length() - 1]
     // Keep local fault evidence within a continuous reference segment.
@@ -103,13 +113,36 @@ fn clock_health(
         correction = Some(rate)
       }
     }
+    // In each continuous segment, the worst earlier endpoint for the
+    // positive (negative) residual minimizes (maximizes) offset minus
+    // (plus) allowed drift. Track both in one pass with exact integers.
+    let mut low = 0
+    let mut high = 0
+    let mut cumulative = None
     let mut prev = 0
     let mut prev_sign = false
     for i in 1..<common.length() {
       let a = common[i - 1]
       let b = common[i]
       if !same_segment(i - 1, i) {
+        low = i
+        high = i
         continue
+      }
+      let up = delta(common[low], b) - u.spread(common[low].time_s, b.time_s)
+      let down = -delta(common[high], b) -
+        u.spread(common[high].time_s, b.time_s)
+      let extra = (if up > down { up } else { down }) - 4N * u.jitter
+      if extra > 0N && cumulative is None {
+        cumulative = Some(
+          (if up > down { low } else { high }, i, up > down, extra),
+        )
+      }
+      if up < 0N {
+        low = i
+      }
+      if down < 0N {
+        high = i
       }
       let residual = delta(a, b)
       // Both devices have two independently noisy pulse readings.
@@ -135,19 +168,11 @@ fn clock_health(
       }
       prev = i
       prev_sign = sign
-      record(
-        a,
-        b,
-        if sign {
-          "device_behind"
-        } else {
-          "device_ahead"
-        },
-        // Overflow of an optional display field cannot erase a contradiction.
-        Some(u.display(excess, 1000, upper=false)) catch {
-          _ => None
-        },
-      )
+      interval_fault(a, b, sign, excess)
+    }
+    if prev == 0 && cumulative is Some((i, j, behind, extra)) {
+      diagnosis = "rate_conflict"
+      interval_fault(common[i], common[j], behind, extra)
     }
   }
   (
@@ -203,7 +228,7 @@ fn ClockGraph::removable_clocks(
   self : ClockGraph,
   reference : String,
   cycle : Array[Int32],
-) -> Array[String] {
+) -> Array[String] raise ClockError {
   fn witnesses(path : Array[Int32]) -> Map[String, Bool] {
     let clocks : Map[String, Bool] = Map([])
     for i in path {

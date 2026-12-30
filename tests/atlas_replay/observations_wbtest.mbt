@@ -148,3 +148,22 @@ test "conflicts retain unscored holdouts, not a fabricated zero error" {
     },
   )
 }
+
+///|
+test "90 ms includes the rounded endpoint and excludes the next reading" {
+  let packet : Packet = {
+    timeout: false,
+    mode: "server",
+    li: "no",
+    stratum: 2,
+    sent: Some(1),
+    received: Some(1),
+    transmit: Some(1),
+    arrival: Some(1.09),
+  }
+  assert_true(packet.exchange("c", "e") is Ok(_))
+  let after = { ..packet, arrival: Some(1.0900000000000003), }
+  assert_true(after.exchange("c", "e") is Err("long_round_trip"))
+  let huge = { ..packet, arrival: Some(1.0e308), }
+  assert_true(huge.exchange("c", "e") is Err("bad_timestamp"))
+}

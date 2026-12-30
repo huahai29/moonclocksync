@@ -9,6 +9,9 @@ import tempfile
 from urllib.parse import unquote, urlsplit
 from zipfile import ZipFile
 
+if not __debug__:
+    raise RuntimeError("Tests require Python assertions. Remove -O and PYTHONOPTIMIZE.")
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,9 +27,16 @@ def check_document_links(package, names):
         markdown = package.read(name).decode("utf8")
         for target in re.findall(r"\]\(([^)]+)\)", markdown):
             link = urlsplit(target.strip())
-            if link.scheme or link.netloc or not link.path:
+            if link.scheme or link.netloc:
                 continue
             path = posixpath.normpath(posixpath.join(posixpath.dirname(name), unquote(link.path)))
+            if not link.path:
+                path = name
+            if link.fragment and path.endswith(".md") and path in files:
+                headings = {re.sub(r"[^\w -]", "", item.lower()).replace(" ", "-")
+                            for item in re.findall(r"^#{1,6} +(.+)$", package.read(path).decode("utf8"), re.M)}
+                if unquote(link.fragment) not in headings:
+                    raise ValueError(f"Broken package anchor in {name}: {target}")
             if path not in files and path not in folders:
                 raise ValueError(f"Broken package link in {name}: {target}")
             checked += 1
@@ -36,12 +46,12 @@ def check_document_links(package, names):
 def check_distribution(names):
     """A loose ignore rule must not ship a user's CSV, report or local bundle."""
     required = {
-        "LICENSE", "moon.mod", "moon.pkg", "README.md", "pkg.generated.mbti",
+        ".moonbit-version", "LICENSE", "moon.mod", "moon.pkg", "README.md", "pkg.generated.mbti",
         "CHANGELOG.md", "CONTRIBUTING.md", "ROADMAP.md", "THIRD_PARTY_NOTICES.md",
         "cmd/main/moon.pkg", "cmd/main/pkg.generated.mbti",
     }
     for pattern in ("*.mbt", "cmd/main/*.mbt", "docs/*.md"):
-        required.update(path.relative_to(ROOT).as_posix() for path in ROOT.glob(pattern) if path.is_file())
+        required.update(path.relative_to(ROOT).as_posix() for path in ROOT.glob(pattern) if path.is_file() and not re.search(r"_(?:bb|wb)?test\.mbt$", path.name))
     # Example data and entry points are individually opted in. A new fixture
     # should be reviewed, never inferred from all CSV files in a directory.
     for line in (ROOT / ".moonignore").read_text(encoding="utf8").splitlines():
@@ -96,7 +106,7 @@ def main():
         (consumer / "moon.mod").write_text(
             'name = "example/consumer"\nversion = "0.1.0"\n'
             f'import {{ "huahai29/moonclocksync@{version}" }}\n', encoding="utf8")
-        for example in ("audit", "stream", "network", "sync", "snapshot", "align"):
+        for example in ("library", "audit", "stream", "network", "sync", "snapshot", "align"):
             for filename in ("main.mbt", "moon.pkg"):
                 shutil.copyfile(library / "examples" / example / filename, consumer / filename)
             targets = ("wasm-gc", "js") if example == "audit" else ("wasm-gc", "js", "wasm", "native")
@@ -105,6 +115,13 @@ def main():
                                            cwd=consumer, capture_output=True, text=True, encoding="utf8", timeout=180)
                 if completed.returncode:
                     raise RuntimeError(completed.stderr)
+                if example == "library":
+                    lines = completed.stdout.splitlines()
+                    if (not lines or lines[0] != "MoonClockSync " + version
+                            or not any(line.startswith("worst_pulse=v4 ") for line in lines)):
+                        raise ValueError("Incomplete library demo")
+                    print(f"Fresh {target} library example passed")
+                    continue
                 data = json.loads(completed.stdout)
                 assert data["version"] == version
                 if example == "audit":

@@ -66,6 +66,8 @@ fn prepare_receipt_body(
     }
     let reserve = utf8_byte_count(longest.stringify(indent~))
     if utf8_byte_count(body) - closing.length() < limit - reserve {
+      // Reserve structural separators for the final receipt as well.
+      check_json_budget(source, body, budget=5_999_980)
       return { prefix: prefix.to_owned(), indent, }
     }
   }
@@ -86,6 +88,7 @@ fn encode_calibration_report(
   for indent in [2, 0] {
     let text = full.stringify(indent~)
     if utf8_byte_count(text) < limit {
+      check_json_budget(source, text)
       return text
     }
   }
@@ -111,7 +114,7 @@ fn render_report(
     } else {
       full.stringify()
     }
-  } else if options.reusable_report {
+  } else if options.reusable_report || options.delivery is CheckedBundle(_) {
     encode_calibration_report(
       report,
       options.report_out.unwrap_or("stdout"),

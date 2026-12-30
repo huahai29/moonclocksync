@@ -10,6 +10,9 @@ import subprocess
 import tempfile
 import unittest
 
+if not __debug__:
+    raise RuntimeError("Tests require Python assertions. Remove -O and PYTHONOPTIMIZE.")
+
 
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = ROOT / "examples" / "reference.csv"
@@ -453,6 +456,38 @@ class CliTest(unittest.TestCase):
             self.run_cli("audit", report, sessions, sessions, "--independent", *strict, status=2)
         report.write_text(json.dumps({"model": model, "reported_training_breaks": 1}), encoding="utf8")
         self.assertEqual(self.json_cli(*apply, status=4)["applied_rows"], 0)
+        self.assertFalse(out.exists())
+
+    def test_strict_history_ownership_and_replay(self):
+        model = {"device_origin_s": 0, "reference_origin_s": 0, "rate": 1}
+        report = self.work / "source.json"
+        checks = self.emit("checks.csv", ["device_time_s", "pulse_id"], [(t,f"V{t}") for t in (1,3,5)])
+        train = self.emit("train.csv", ["device_time_s", "pulse_id"], [(t,f"T{t}") for t in (0,2,4)])
+        events = self.emit("rows.csv", ["device_time_s", "event"], [(3,"x")])
+        out = self.work / "blocked.csv"
+        limits = ["--max-error-ms",1,"--max-rate-ppm",0,"--training",train,train]
+        args = [checks,checks,"--independent",*limits]
+        cases = [
+            ({"continuity":{"breaks":0,"first_break":{"kind":"jump"}}},2),
+            ({"session_id":"s","audit":{"session_id":"t"}},2),
+            ({"audit":{"reasons":["training_discontinuity"]}},4),
+            ({"audit":{"reasons":["unknown_warning"]}},2),
+            ({"rate":2},2),
+        ]
+        for history,code in cases:
+            report.write_text(json.dumps({"model":model,**history}), encoding="utf8")
+            for cmd in (["audit",report,*args],["check-model",report,"--strict",*args],
+                        ["explain",report,*args,"--events",events,"--event",1],
+                        ["diff",report,report,*args,"--events",events],
+                        ["apply",report,events,out,"--strict","--evidence",checks,checks,*limits]):
+                self.run_cli(*cmd,status=code)
+                self.assertFalse(out.exists())
+        named = self.emit("session.csv",["session_id","device_time_s","pulse_id"],[("s",t,f"V{t}") for t in (1,3,5)])
+        report.write_text(json.dumps({"model":model,"session_id":"s","audit":{"session_id":"s"}}), encoding="utf8")
+        self.run_cli("audit",report,named,named,"--session","s","--independent","--max-error-ms",1)
+        self.run_cli("audit",report,checks,checks,"--independent","--max-error-ms",1,status=2)
+        report.write_text("["*65+"]"*65,encoding="utf8")
+        self.assertIn("budget",self.run_cli("apply",report,events,out,status=2).stderr)
         self.assertFalse(out.exists())
 
     def test_trace_sync(self):
@@ -1047,7 +1082,7 @@ fs.fsyncSync = fd => {
             self.run_cli("inspect-staging", link, status=2)
             self.run_cli("align", REFERENCE, DEVICE, link / "output.csv", status=2)
             self.assertEqual(list(root.iterdir()), [])
-            return
+            self.skipTest("Directory junction checked, file symlinks unavailable")
         self.run_cli("inspect-staging", link, status=2)
         self.assertEqual(self.json_cli("inspect-staging", self.work)["entries"],
                          [{"name": link.name, "kind": "symlink"}])
@@ -1332,10 +1367,10 @@ Object.defineProperty(process, 'stdout', {value:out});
         self.assertFalse((self.work / "dup-out.csv").exists())
 
         # Empty output path fails cleanly without leaving staging directories.
-        before_temp = set(Path(".").glob(".moonclocksync-*"))
+        before_temp = set(ROOT.glob(".moonclocksync-*"))
         empty_err = self.run_cli("align", REFERENCE, DEVICE, "", status=2).stderr
         self.assertIn("empty", empty_err.lower())
-        after_temp = set(Path(".").glob(".moonclocksync-*"))
+        after_temp = set(ROOT.glob(".moonclocksync-*"))
         self.assertEqual(before_temp, after_temp)
 
 

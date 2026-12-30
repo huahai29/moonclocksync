@@ -7,6 +7,9 @@ import platform
 import subprocess
 import tempfile
 import zipfile
+import tarfile
+import stat
+from pathlib import PurePosixPath, PureWindowsPath
 
 VERSION = "1.0.0-rc3+59b6157b9"
 BASE = "https://cli.moonbitlang.com"
@@ -28,7 +31,7 @@ def download(url, path, expected):
     subprocess.run([
         "curl", "--disable", "--fail", "--silent", "--show-error", "--location",
         "--proto", "=https", "--proto-redir", "=https", "--max-time", "300",
-        "--retry", "2", "--max-filesize", str(256 * 1024 * 1024),
+        "--retry", "2", "--max-redirs", "4", "--retry-max-time", "300", "--max-filesize", str(256 * 1024 * 1024),
         "--output", str(path), url,
     ], check=True)
     digest = hashlib.sha256()
@@ -43,9 +46,19 @@ def unpack(path, target):
     target.mkdir(exist_ok=True)
     if path.suffix == ".zip":
         with zipfile.ZipFile(path) as archive:
+            for member in archive.infolist():
+                name = member.filename
+                posix, windows = PurePosixPath(name), PureWindowsPath(name)
+                if (windows.drive or windows.root or ".." in windows.parts or ".." in posix.parts
+                        or ":" in name or stat.S_ISLNK(member.external_attr >> 16)):
+                    raise ValueError("Unsafe toolchain ZIP member")
             archive.extractall(target)
     else:
-        subprocess.run(["tar", "-xzf", path, "-C", target], check=True)
+        with tarfile.open(path, "r:gz") as archive:
+            # Python's data filter also validates link destinations at extraction.
+            if not hasattr(tarfile, "data_filter"):
+                raise RuntimeError("Toolchain installation needs Python tarfile.data_filter")
+            archive.extractall(target, filter="data")
 
 
 def install(home, system, version):

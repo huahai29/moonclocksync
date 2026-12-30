@@ -5,7 +5,9 @@ fn with_generator(report : Json) -> Json {
       let out : Map[String, Json] = Map([])
       out.set("generator", @clock.provenance_json())
       for k, v in fields.iter2() {
-        out.set(k, v)
+        if k != "generator" {
+          out.set(k, v)
+        }
       }
       Json::object(out)
     }
@@ -19,6 +21,7 @@ fn read_json(
   limit_mib~ : Int32 = 8,
 ) -> Json raise @clock.ClockError {
   let text = read_text(path, limit_mib~)
+  check_json_budget(path, text)
   @json.parse(text[:], reject_duplicate_keys=true, preserve_number_repr=true) catch {
     error => raise @clock.InvalidInput(path, "Invalid JSON: \{error}")
   }
@@ -85,6 +88,51 @@ fn main {
     @clock.CalibrationError(message) => {
       print_error(message)
       set_exit_code(2)
+    }
+  }
+}
+
+///|
+// Count structural separators outside JSON strings before materializing the
+// tree. Syntax and duplicate keys remain the responsibility of @json.parse.
+fn check_json_budget(
+  path : String,
+  text : String,
+  budget~ : Int32 = 6_000_000,
+) -> Unit raise @clock.ClockError {
+  let mut depth = 0
+  let mut quoted = false
+  let mut escaped = false
+  let mut remaining = budget
+  for i in 0..<text.length() {
+    let c = text[i]
+    if quoted {
+      if escaped {
+        escaped = false
+      } else if c == '\\' {
+        escaped = true
+      } else if c == '"' {
+        quoted = false
+      }
+    } else if c == '"' {
+      quoted = true
+    } else if c == '[' || c == '{' || c == ',' || c == ':' {
+      remaining -= 1
+      if c == '[' || c == '{' {
+        depth += 1
+      }
+      guard depth <= 64 && remaining >= 0 else {
+        raise @clock.InvalidInput(
+          path, "JSON exceeds nesting or structural budget",
+        )
+      }
+    } else if c == ']' || c == '}' {
+      depth -= 1
+      guard depth >= 0 else {
+        raise @clock.InvalidInput(
+          path, "Invalid JSON: unexpected closing delimiter",
+        )
+      }
     }
   }
 }

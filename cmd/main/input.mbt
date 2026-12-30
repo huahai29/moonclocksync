@@ -4,14 +4,27 @@
 priv type Input
 
 ///|
-extern "js" fn open_input(path : String, limit_mib : Int32) -> Input =
-  #| (path, limitMib) => {
+fn open_input(path : String, limit_mib : Int32) -> Input {
+  open_checked_input(path, limit_mib, windows_local)
+}
+
+///|
+#borrow(valid_path)
+extern "js" fn open_checked_input(
+  path : String,
+  limit_mib : Int32,
+  valid_path : (String) -> Bool,
+) -> Input =
+  #| (path, limitMib,validPath) => {
   #|   const fs = process.getBuiltinModule('node:fs');
   #|   const opts = {bigint:true};
   #|   const limit = limitMib === 0 ? Number.MAX_SAFE_INTEGER : limitMib * 1024 * 1024;
   #|   const overflow = () => new Error(limitMib === 0 ? 'file size exceeds safe integer range' : 'input exceeds ' + limitMib + ' MiB');
   #|   const src = { size:0 };
   #|   try {
+  #|     if (process.platform === 'win32' && (!validPath(path) ||
+  #|         !validPath(process.getBuiltinModule('node:path').resolve(path))))
+  #|       throw Error('expected an ordinary local input path');
   #|     const a = fs.lstatSync(path, opts);
   #|     if (!a.isFile()) throw Error('expected a regular file, not a symbolic link');
   #|     if (!a.ino) throw Error('unreliable input file identity');

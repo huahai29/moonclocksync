@@ -6,6 +6,7 @@ from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
 import csv
 import hashlib
+import time
 import math
 import sys
 from pathlib import Path
@@ -113,11 +114,25 @@ class IBLRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def limited_read(response, limit):
+    deadline = time.monotonic() + 90
+    data = bytearray()
+    while len(data) <= limit:
+        chunk = response.read1(min(65536, limit + 1 - len(data)))
+        if time.monotonic() > deadline:
+            raise TimeoutError("Fixture download exceeded the time budget")
+        if not chunk:
+            break
+        data.extend(chunk)
+    return bytes(data)
+
+
 def load_array(opener, url, digest, *, mapping=False, nidq=False):
     check_origin(url)
     limit = 24 * 1024 * 1024 if nidq else 512 * 1024
     with opener.open(url, timeout=30) as response:
-        blob = response.read(limit + 1)
+        check_origin(response.geturl())
+        blob = limited_read(response, limit)
     if not 10 <= len(blob) <= limit or blob[:8] != b"\x93NUMPY\x01\x00":
         raise ValueError(f"Unexpected NPY file: {url}")
     if hashlib.sha256(blob).hexdigest() != digest:

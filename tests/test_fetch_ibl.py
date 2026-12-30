@@ -25,6 +25,7 @@ def npy(shape=(2,), values=(1.25, 3.5), **fields):
 def decode(blob, **options):
     opener = Mock()
     opener.open.return_value = io.BytesIO(blob)
+    opener.open.return_value.geturl = lambda: ibl.BASE + "sample.npy"
     digest = options.pop("digest", hashlib.sha256(blob).hexdigest())
     return ibl.load_array(opener, ibl.BASE + "sample.npy", digest, **options)
 

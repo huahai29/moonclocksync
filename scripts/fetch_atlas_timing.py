@@ -3,6 +3,7 @@
 import argparse
 from decimal import Decimal, localcontext
 import hashlib
+import time
 from ipaddress import IPv4Address
 import json
 from pathlib import Path
@@ -127,12 +128,25 @@ def normalize(blob):
             + "\n").encode("ascii")
 
 
+def limited_read(response, limit):
+    deadline = time.monotonic() + 90
+    data = bytearray()
+    while len(data) <= limit:
+        chunk = response.read1(min(65536, limit + 1 - len(data)))
+        if time.monotonic() > deadline:
+            raise TimeoutError("Fixture download exceeded the time budget")
+        if not chunk:
+            break
+        data.extend(chunk)
+    return bytes(data)
+
+
 def prepare(opener, output):
     if output.exists():
         raise ValueError("Expected a new directory")
     with opener.open(URL, timeout=30) as response:
         check_url(response.geturl())
-        payload = normalize(response.read(LIMIT + 1))
+        payload = normalize(limited_read(response, LIMIT))
     if hashlib.sha256(payload).hexdigest() != SHA256:
         raise ValueError("Normalized Atlas data changed")
     output.mkdir()

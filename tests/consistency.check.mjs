@@ -8,6 +8,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { fixtureDigest } from './fixture-digest.mjs';
 const TOLERANCE = 1e-12;
 const HEX64 = /^[a-f0-9]{64}$/;
 
@@ -39,6 +40,7 @@ function validateManifest(manifest, name) {
     }
     if (!entry.metrics || typeof entry.metrics !== 'object') fail(`${entry.name}: metrics missing`);
   }
+  if (fixtureDigest(manifest.fixtures) !== manifest.canonical_sha256) fail('manifest digest mismatch');
 }
 
 function options(args) {
@@ -93,6 +95,7 @@ function numericDifference(left, right, path, differences) {
 function compareEntry(leftEntry, rightEntry) {
   const problems = [];
   for (const artifact of ['json', 'csv']) {
+    if (leftEntry.raw_sha256[artifact] !== rightEntry.raw_sha256[artifact]) problems.push(artifact + ' raw digest mismatch');
     const a = leftEntry.canonical_sha256[artifact];
     const b = rightEntry.canonical_sha256[artifact];
     if (a !== b) problems.push(`${artifact} digest ${String(a).slice(0, 12)} != ${String(b).slice(0, 12)}`);

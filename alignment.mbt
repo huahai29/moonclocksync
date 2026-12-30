@@ -22,6 +22,39 @@ pub fn align_logs(
   policy? : AuditPolicy,
   evidence? : (Array[Event], Array[Event]),
 ) -> LogAlignment raise ClockError {
+  align_recording(reference, device, mode, options, policy, evidence, false)
+}
+
+///|
+/// Align unnumbered edges while treating their generated IDs as local to this match.
+pub fn EdgeMatch::align(
+  self : EdgeMatch,
+  mode~ : CalibrationMode = Linear,
+  options~ : CalibrationOptions = CalibrationOptions::default(),
+  policy? : AuditPolicy,
+  evidence? : (Array[Event], Array[Event]),
+) -> LogAlignment raise ClockError {
+  align_recording(
+    self.reference,
+    self.device,
+    mode,
+    options,
+    policy,
+    evidence,
+    true,
+  )
+}
+
+///|
+fn align_recording(
+  reference : Array[Event],
+  device : Array[Event],
+  mode : CalibrationMode,
+  options : CalibrationOptions,
+  policy : AuditPolicy?,
+  evidence : (Array[Event], Array[Event])?,
+  generated : Bool,
+) -> LogAlignment raise ClockError {
   guard policy is Some(_) || evidence is None else {
     raise InvalidInput(
       "evidence", "Validation evidence requires an audit policy",
@@ -30,7 +63,19 @@ pub fn align_logs(
   let calibration = calibrate_configured(reference, device, mode, options)
   let audit = if policy is Some(gate) {
     let (r, d) = evidence.unwrap_or(([], []))
-    Some(calibration.audit(r, d, gate, training=(reference, device)))
+    Some(
+      assess_recording(
+        calibration.model,
+        r,
+        d,
+        device,
+        gate,
+        training=(reference, device),
+        reported_training_breaks=calibration.continuity.breaks,
+        require_training=false,
+        generated~,
+      ).report,
+    )
   } else {
     None
   }

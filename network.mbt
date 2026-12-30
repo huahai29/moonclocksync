@@ -1,6 +1,7 @@
 ///|
 /// A timestamp on a continuous clock. Equal pulse IDs across clocks
 /// denote one physical instant; each observation has its own jitter budget.
+#derive(Eq, Debug)
 pub(all) struct ClockMark {
   clock : String
   pulse_id : String
@@ -33,6 +34,9 @@ pub struct NetworkNode {
   time_s : Double?
   pulse_id : String?
 }
+
+///|
+pub extend NetworkNode with ToJson::{to_json}
 
 ///|
 /// Follow upper_path from the start to the end; lower_path goes in reverse.

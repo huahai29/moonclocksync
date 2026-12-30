@@ -64,7 +64,7 @@ function compare(name, args, extra = []) {
 function compete(args) {
   return new Promise(resolve => {
     execFile(process.execPath, [main, ...args, ...bundle('shared')], opts,
-      (error, stdout, stderr) => resolve({ code: error?.code ?? 0, stdout, stderr }));
+      (error, stdout, stderr) => resolve({ code: error ? (error.code ?? error.signal ?? -1) : 0, stdout, stderr }));
   });
 }
 
@@ -86,7 +86,7 @@ function fault(target, body, code = 2) {
       const name = path.basename(p);
       const fd = openSync(p, flags, ...args);
       if (flags === 'wx+' && (name === csv || name === report)) {
-        stage = path.dirname(p);
+        stage = fs.realpathSync.native(path.dirname(p));
         handles.set(fd, name);
       }
       return fd;

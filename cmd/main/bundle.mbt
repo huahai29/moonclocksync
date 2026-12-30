@@ -61,6 +61,7 @@ fn Stage::commit_bundle(
   {
     errdefer self.discard()
     // Reject reports that verify-receipt or apply could not read back.
+    check_json_budget(dir, text)
     guard bundle_report_fits(text, 64 * 1024 * 1024) else {
       raise @clock.InvalidInput(
         dir, "Bundle report exceeds 64 MiB. Use smaller batches or sync --summary",

@@ -32,6 +32,12 @@ test('allow independent declarations, order, comments, line wrapping and harmles
   assert.deepEqual(result, { checked: 7, added: ['fn inspect', 'type Result'], issues: [] });
 });
 
+test('allow additive Eq and Debug without allowing removal', () => {
+  const next = sample.replace('pub struct Event', '#derive(Eq, @debug.Debug) pub struct Event');
+  assert.deepEqual(compareApi(sample,next).issues, []);
+  assert.match(compareApi(next,sample).issues.join(' '), /changed type Event #derive/);
+});
+
 test('struct private fields affect exhaustive patterns, ordinary comments do not', () => {
   const hidden = sample.replace('time_s : Double', '// private fields\n  time_s : Double');
   for (const [before, after] of [[sample, hidden], [hidden, sample]]) {

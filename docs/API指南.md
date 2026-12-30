@@ -97,3 +97,12 @@ let evidence = snapshot.explain(frame)
 5. `joint_snapshot.mbt` 保存联合校准结果，`joint_bounds.mbt` 计算精确边界，`joint_batch.mbt` 只保留当前批次的数据。`joint_evidence.mbt` 根据单条事件请求还原支持路径。
 
 完整签名见 [pkg.generated.mbti](../pkg.generated.mbti)。输入约束与阈值见[接口契约](接口契约.md)。
+
+## 0.17.0 的重读与导出
+
+- 匿名模型使用 `read_audit_source(value)`。具名的单段报告使用 `read_session_source(value, id)`，读取时校验各层名称。多会话使用 `read_session_sources` 和 `audit_sessions`。单段入口返回原有的 `AuditSource`，调用者须将同一会话的证据和编号一起传入，不能把返回值转用于其他会话。
+- `read_clock_marks_at(csv, source="设备表.csv")` 指定错误来源，保留物理行号。原有 `read_clock_marks_with_lines` 仍使用默认来源。
+- 无编号结果用 `matched.align(policy=policy, evidence=(r,d))`。配对器的编号只在本次配对内有效。CLI 的配对报告标注 `pulse_id_source = "generated"`。任一侧脉冲时刻相同仍会判为复用。普通 `align_logs` 同时核查脉冲编号与时刻。
+- `near_training_pulse(train, check, resolution_s=0.00001)` 在同一时钟、同一连续段内按闭区间查找近邻。忽略普通事件。结果只用于提醒复核采集来源，不改变自动放行规则。
+- `NetworkNode` 支持 `node.to_json()` 和 `Json(node)`。常用值类型增加 Eq、Debug。浮点相等仍是精确相等，数值验收应使用指定预算。
+- 电子表格展示时可对副本执行 `rows.map(e => e.for_spreadsheet())`。该方法给去除前导空白后以等号、加号、减号或 @ 起始的编号和标签加单引号。只处理 Event 的文本列，请同时将其他外来文本按文本类型导入。保留原始 CSV 用于校准和回执核对。

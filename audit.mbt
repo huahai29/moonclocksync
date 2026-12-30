@@ -202,7 +202,11 @@ fn check_support(
 ///|
 // Re-labelling the same sample must not make it independent. Incomplete
 // matches are checked too: a one-sided input may have affected matching.
-fn reused_pulse(fit : Array[Event], evidence : Array[Event]) -> Bool {
+fn reused_pulse(
+  fit : Array[Event],
+  evidence : Array[Event],
+  generated : Bool,
+) -> Bool {
   let times : Map[Double, Bool] = Map([])
   let ids : Map[String, Bool] = Map([])
   for row in fit {
@@ -215,7 +219,7 @@ fn reused_pulse(fit : Array[Event], evidence : Array[Event]) -> Bool {
     !row.pulse_id.is_empty() &&
     (
       times.contains(if row.time_s == 0.0 { 0.0 } else { row.time_s }) ||
-      ids.contains(row.pulse_id)
+      (!generated && ids.contains(row.pulse_id))
     )
   })
 }
@@ -270,6 +274,34 @@ pub fn audit_events(
   reported_training_breaks? : Int32,
   require_training~ : Bool = false,
 ) -> AuditedEvents raise ClockError {
+  assess_recording(
+    model,
+    reference,
+    device,
+    events,
+    policy,
+    training?,
+    session_id?,
+    reported_training_breaks?,
+    require_training~,
+    generated=false,
+  )
+}
+
+///|
+// Only EdgeMatch labels are positional. Exact times are always checked.
+fn assess_recording(
+  model : ClockModel,
+  reference : Array[Event],
+  device : Array[Event],
+  events : Array[Event],
+  policy : AuditPolicy,
+  training? : (Array[Event], Array[Event]),
+  session_id? : String,
+  reported_training_breaks? : Int32,
+  require_training~ : Bool,
+  generated~ : Bool,
+) -> AuditedEvents raise ClockError {
   validate_model(model)
   policy.validate()
   let matched = pair_logs(reference, device)
@@ -309,7 +341,8 @@ pub fn audit_events(
     if original.pairs.length() < 3 {
       reasons.push("training_incomplete")
     }
-    let reused = reused_pulse(r, reference) || reused_pulse(d, device)
+    let reused = reused_pulse(r, reference, generated) ||
+      reused_pulse(d, device, generated)
     if reused {
       reasons.push("evidence_reused")
     }
@@ -352,7 +385,7 @@ pub fn audit_events(
   if exceeded {
     reasons.push("pulse_limit_exceeded")
   }
-  let assessments = assess_events(
+  let (assessments, worst) = assess_events(
     model,
     if continuity.breaks == 0 {
       matched.pairs
@@ -365,7 +398,7 @@ pub fn audit_events(
     reasons,
     session_id,
   )
-  let summary = summarize_events(assessments)
+  let summary = summarize_events(assessments, worst)
   if summary.exceeded > 0 {
     reasons.push("event_limit_exceeded")
   }
@@ -395,4 +428,46 @@ pub fn audit_events(
     },
     events: assessments,
   }
+}
+
+///|
+/// Optional same-session proximity warning. A close pair alone is not evidence
+/// of reuse. Compare readings on one clock and one continuous segment only.
+pub fn near_training_pulse(
+  training : ArrayView[Event],
+  evidence : ArrayView[Event],
+  resolution_s~ : Double,
+) -> Bool raise ClockError {
+  guard resolution_s.is_finite() && resolution_s >= 0 else {
+    raise InvalidInput(
+      "resolution_s", "Expected a nonnegative finite resolution",
+    )
+  }
+  let stamps = []
+  for row in training {
+    if !row.pulse_id.is_empty() {
+      stamps.push(row.time_s)
+    }
+  }
+  stamps.sort()
+  for e in evidence {
+    if e.pulse_id.is_empty() {
+      continue
+    }
+    let mut left = 0
+    let mut right = stamps.length()
+    while left < right {
+      let mid = left + (right - left) / 2
+      if stamps[mid] < e.time_s {
+        left = mid + 1
+      } else {
+        right = mid
+      }
+    }
+    if (left > 0 && e.time_s - stamps[left - 1] <= resolution_s) ||
+      (left < stamps.length() && stamps[left] - e.time_s <= resolution_s) {
+      return true
+    }
+  }
+  false
 }

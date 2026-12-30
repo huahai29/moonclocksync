@@ -19,6 +19,12 @@ test('only a single numeric module version may be embedded in MoonBit', t => {
   const source = () => readFileSync(join(root, 'version.mbt'), 'utf8');
   const valid = generate('version = "12.34.56"\r\n');
   assert.equal(valid.status, 0, valid.stderr);
+  writeFileSync(join(root, 'clock#1.mbt'), 'first');
+  assert.equal(generate('version = "12.34.56"').status, 0);
+  const first = source();
+  writeFileSync(join(root, 'clock#1.mbt'), 'second');
+  assert.equal(generate('version = "12.34.56"').status, 0);
+  assert.notEqual(first, source());
   const saved = source();
   assert.match(saved, /"12\.34\.56"/);
   for (const invalid of [

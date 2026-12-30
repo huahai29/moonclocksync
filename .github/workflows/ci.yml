@@ -54,12 +54,14 @@ jobs:
           moon run examples/snapshot --target native
           moon run examples/align --target native
           mkdir -p artifacts
-          moon run --target wasm-gc tests/acceptance > artifacts/acceptance.json
-          moon run --target wasm-gc tests/reference > artifacts/reference.json
           for backend in js wasm-gc wasm native; do
+            moon run --target "$backend" tests/acceptance > "artifacts/acceptance-$backend.json"
+            moon run --target "$backend" tests/reference > "artifacts/reference-$backend.json"
             moon run --target "$backend" tests/joint_reference > "artifacts/joint-$backend.json"
             moon run --target "$backend" tests/network_reference > "artifacts/network-$backend.json"
           done
+          cp artifacts/acceptance-wasm-gc.json artifacts/acceptance.json
+          cp artifacts/reference-wasm-gc.json artifacts/reference.json
           python tests/package_smoke.py
       - name: Coverage budget, docs, oracle, CLI, and consistency manifest
         shell: bash

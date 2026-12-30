@@ -54,8 +54,19 @@ pub fn SyncSnapshot::explain(
     }
     path
   }
+  validate_support(support, model.nodes.length())
   let lower_path = trace(support[0], model.lower_next)
   let upper_path = trace(support[1], model.upper_prev)
   upper_path.rev_in_place()
   { report, lower_path, upper_path, }
+}
+
+///|
+fn validate_support(
+  support : Array[Int32],
+  size : Int32,
+) -> Unit raise ClockError {
+  guard support.length() == 2 && support.iter().all(i => i >= 0 && i < size) else {
+    raise CalibrationError("Missing clock constraint witness")
+  }
 }

@@ -68,11 +68,17 @@ fn Packet::exchange(
     d.is_finite() &&
     a > -3939408000.0 &&
     b > -3939408000.0 &&
+    a < 355559296.0 &&
+    b < 355559296.0 &&
+    c < 355559296.0 &&
+    d < 355559296.0 &&
     c >= b &&
     d > a else {
     return Err("bad_timestamp")
   }
   let span = d - a
+  // Compare arrival to the rounded inclusive endpoint on the same
+  // normalized time axis. An extra subtraction can reject decimal ties.
   if d > a + MAX_SPAN_S {
     return Err("long_round_trip")
   }

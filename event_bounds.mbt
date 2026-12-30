@@ -130,7 +130,7 @@ fn EvidenceEnvelope::bound(
   right : Int32,
   t : Double,
   aligned : Double,
-) -> (ErrorBounds, AuditStatus) raise ClockError {
+) -> (ErrorBounds, AuditStatus, @bigint.BigInt) raise ClockError {
   let u = self.units
   let near = if left >= 0 { left } else { right }
   let a = self.bands[near].expand(u.spread(t, pairs[near].device_s))
@@ -159,7 +159,7 @@ fn EvidenceEnvelope::bound(
     best_error_ms: u.display(best, 1000, upper=false),
     worst_error_ms: u.display(worst, 1000, upper=true),
   }
-  (bounds, status)
+  (bounds, status, worst)
 }
 
 ///|
@@ -196,7 +196,7 @@ fn explain_time(
   pairs : Array[Pair],
   envelope : EvidenceEnvelope?,
   unavailable : String,
-) -> EventAssessment raise ClockError {
+) -> (EventAssessment, @bigint.BigInt) raise ClockError {
   let t = row.time_s
   let (i, j) = surrounding(pairs, t)
   let left = if i >= 0 { Some(evidence_anchor(pairs[i])) } else { None }
@@ -223,32 +223,35 @@ fn explain_time(
   if extrapolation_s is Some(duration) && !duration.is_finite() {
     raise CalibrationError("Event extrapolation distance overflowed")
   }
-  let (bounds, status, reason) = if envelope is Some(env) {
-    let (bounds, decision) = env.bound(pairs, i, j, t, aligned)
+  let (bounds, status, reason, magnitude) = if envelope is Some(env) {
+    let (bounds, decision, magnitude) = env.bound(pairs, i, j, t, aligned)
     let reason = match decision {
       Passed => "within_bound"
       Insufficient => "bound_crosses_limit"
       Exceeded => "outside_bound"
     }
-    (Some(bounds), decision, reason)
+    (Some(bounds), decision, reason, magnitude)
   } else {
-    (None, AuditStatus::Insufficient, unavailable)
+    (None, AuditStatus::Insufficient, unavailable, 0N)
   }
-  {
-    number,
-    session_id,
-    label: row.label,
-    device_time_s: t,
-    aligned_time_s: aligned,
-    left,
-    right,
-    position,
-    gap_s,
-    extrapolation_s,
-    bounds,
-    status,
-    reason,
-  }
+  (
+    {
+      number,
+      session_id,
+      label: row.label,
+      device_time_s: t,
+      aligned_time_s: aligned,
+      left,
+      right,
+      position,
+      gap_s,
+      extrapolation_s,
+      bounds,
+      status,
+      reason,
+    },
+    magnitude,
+  )
 }
 
 ///|
@@ -267,7 +270,7 @@ fn assess_events(
   quality : EvidenceUse,
   reasons : Array[String],
   session_id : String?,
-) -> Array[EventAssessment] raise ClockError {
+) -> (Array[EventAssessment], EventAssessment?) raise ClockError {
   let events = rows.filter(row => row.pulse_id.is_empty())
   let mut precision = 0
   let mapped = []
@@ -318,8 +321,10 @@ fn assess_events(
     None
   }
   let assessments = []
+  let mut worst = None
+  let mut peak = -1N
   for i, row in events.iter2() {
-    let assessment = explain_time(
+    let (assessment, magnitude) = explain_time(
       i + 1,
       session_id,
       row,
@@ -338,26 +343,28 @@ fn assess_events(
         reason: "insufficient_coverage",
       })
     } else {
+      // A shared exact unit lets us rank equally rounded millisecond displays.
+      if assessment.bounds is Some(_) && magnitude > peak {
+        peak = magnitude
+        worst = Some(assessment)
+      }
       assessments.push(assessment)
     }
   }
-  assessments
+  (assessments, worst)
 }
 
 ///|
-fn summarize_events(events : Array[EventAssessment]) -> EventSummary {
+fn summarize_events(
+  events : Array[EventAssessment],
+  worst : EventAssessment?,
+) -> EventSummary {
   let mut passed = 0
   let mut exceeded = 0
-  let mut worst = None
-  let mut max_ms = -1.0
   let mut first_issue = None
   for event in events {
     if event.status != Passed && first_issue is None {
       first_issue = Some(event)
-    }
-    if event.bounds is Some(b) && b.worst_error_ms > max_ms {
-      worst = Some(event)
-      max_ms = b.worst_error_ms
     }
     match event.status {
       Passed => passed += 1

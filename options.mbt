@@ -207,6 +207,7 @@ pub fn read_calibration_options(
 }
 
 ///|
+#derive(Eq, Debug)
 pub(all) enum CalibrationMode {
   Linear
   Piecewise

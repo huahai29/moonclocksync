@@ -28,8 +28,11 @@ fn endpoint_rate(
 
 ///|
 fn has_affine_fields(fields : Map[String, Json]) -> Bool {
-  fields.contains("rate") &&
-  fields.contains("device_origin_s") &&
+  fields.contains("rate") ||
+  fields.contains("start_rate") ||
+  fields.contains("end_rate") ||
+  fields.contains("correction_knots") ||
+  fields.contains("device_origin_s") ||
   fields.contains("reference_origin_s")
 }
 

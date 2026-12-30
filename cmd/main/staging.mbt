@@ -9,6 +9,8 @@ priv type Stage
 // Win32 also recognizes superscript 1, 2 and 3 as port numbers.
 fn windows_component(name : String) -> Bool {
   if name.is_empty() ||
+    name.length() > 255 ||
+    name.iter().any(c => c is ('\u{7F}' | '\u{2028}' | '\u{2029}')) ||
     name.has_suffix(".") ||
     name.has_suffix(" ") ||
     name
@@ -36,14 +38,52 @@ fn windows_component(name : String) -> Bool {
 priv type CheckedDirectory
 
 ///|
-// Both inspection and publication walk the raw path before normalizing "..".
-#borrow(valid_name)
-extern "js" fn check_directory(
+// Reject ambiguous Win32 namespaces before asking the host to stat a path.
+// A volume prefix must be absolute. A relative path uses the current drive.
+fn windows_local(path : String) -> Bool {
+  let normalized = path.replace_all(old="\\", new="/")
+  guard !normalized.has_prefix("//") else { return false }
+  let mut first = true
+  for item in normalized.split("/") {
+    if first &&
+      item.length() == 2 &&
+      item[1] == ':' &&
+      normalized.length() > 2 &&
+      normalized[2] == '/' &&
+      ((item[0] >= 'A' && item[0] <= 'Z') || (item[0] >= 'a' && item[0] <= 'z')) {
+      first = false
+      continue
+    }
+    first = false
+    if !item.is_empty() &&
+      item != "." &&
+      item != ".." &&
+      !windows_component(item.to_owned()) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn check_directory(
   path : String,
   output : Bool,
   valid_name : (String) -> Bool,
+) -> CheckedDirectory {
+  inspect_directory(path, output, valid_name, windows_local)
+}
+
+///|
+// Both inspection and publication walk the raw path before normalizing "..".
+#borrow(valid_name, valid_path)
+extern "js" fn inspect_directory(
+  path : String,
+  output : Bool,
+  valid_name : (String) -> Bool,
+  valid_path : (String) -> Bool,
 ) -> CheckedDirectory =
-  #| (path, output, validName) => {
+  #| (path, output, validName, validPath) => {
   #|   const fs = process.getBuiltinModule('node:fs');
   #|   const p = process.getBuiltinModule('node:path');
   #|   const stat = name => fs.lstatSync(name, {bigint:true});
@@ -53,6 +93,8 @@ extern "js" fn check_directory(
   #|   const split = windows ? /[\\/]+/ : /\/+/;
   #|   try {
   #|     if (!path) throw Error(output ? 'output path must not be empty' : 'expected a real directory');
+  #|     if (windows && (!validPath(path) || !validPath(p.resolve(path))))
+  #|       throw Error(output ? 'expected an output filename on a local drive' : 'expected a real directory on a local drive');
   #|     const name = p.parse(path).base;
   #|     if (output && (!name || name === '.' || name === '..' || path.endsWith('/') ||
   #|         (windows && (path.endsWith('\\') || !validName(name)))))
@@ -195,7 +237,7 @@ extern "js" fn open_stage(
   #|         }
   #|         if (hash.digest('hex') !== file.checksum) throw Error('receipt checksum mismatch');
   #|       };
-  #|       file.source = p.join(s.folder,name);
+  #|       file.source = p.join(s.payloadDir,name);
   #|       file.fd = fs.openSync(file.source,'wx+',0o600);
   #|       file.identity = fdstat(file.fd);
   #|       if (!file.identity.ino) throw Error('unreliable output file identity');
@@ -236,6 +278,14 @@ extern "js" fn open_stage(
   #|       if (!dir.ino || !folderStat.ino) throw Error('unreliable staging directory identity');
   #|       if (!dir.isDirectory() || !same(dir,folderStat)) throw Error('staging directory replaced');
   #|     };
+  #|     s.payloadDir = s.folder;
+  #|     s.checkFolder();
+  #|     if (process.platform === 'linux' && base.startsWith('/proc/self/fd/')) {
+  #|       const c = fs.constants;
+  #|       s.stageFd = fs.openSync(s.folder,c.O_RDONLY | c.O_DIRECTORY | c.O_NOFOLLOW);
+  #|       if (!same(fdstat(s.stageFd),folderStat)) throw Error('staging directory replaced');
+  #|       s.payloadDir = '/proc/self/fd/' + s.stageFd;
+  #|     }
   #|     s.openPayload(s, 'timeline.csv');
   #|     // A bounded diagnostic hint only. This is not part of the output
   #|     // data, checksum or durability guarantee. Keep its handle until
@@ -244,7 +294,7 @@ extern "js" fn open_stage(
   #|     const note = formatNote(process.pid, name, id(s.identity), id(s.folderStat));
   #|     if (note) {
   #|       s.checkFolder();
-  #|       s.note = p.join(s.folder,'owner');
+  #|       s.note = p.join(s.payloadDir,'owner');
   #|       s.noteFd = fs.openSync(s.note,'wx',0o600);
   #|       s.noteIdentity = fdstat(s.noteFd);
   #|       if (!s.noteIdentity.ino) throw Error('unreliable owner identity');
@@ -291,6 +341,13 @@ extern "js" fn Stage::link(self : Stage) -> String =
   #|   catch(e) { return e.code || e.message || 'I/O failure'; }
   #|   try {
   #|     s.checkParent();
+  #|     s.checkFile(s.target,s.identity);
+  #|     const before = s.fs.fstatSync(s.fd,{bigint:true});
+  #|     if (before.size !== BigInt(s.size) || before.nlink !== 2n) throw Error('unexpected linked file');
+  #|     s.checkDigest(s.fd);
+  #|     const after = s.fs.fstatSync(s.fd,{bigint:true});
+  #|     if (after.size !== before.size || after.mtimeNs !== before.mtimeNs ||
+  #|         after.ctimeNs !== before.ctimeNs) throw Error('linked file changed');
   #|     s.checkFile(s.target,s.identity);
   #|     return '';
   #|   } catch(e) { return 'output created but verification failed: ' + (e.message || e.code || 'I/O failure'); }
@@ -379,7 +436,8 @@ extern "js" fn Stage::close(self : Stage) -> String =
   #|   try {
   #|     const fd = s.directory;
   #|     s.directory = null;
-  #|     if (fd !== null) s.fs.closeSync(fd);
+  #|     try { if (s.stageFd !== undefined) s.fs.closeSync(s.stageFd); }
+  #|     finally { s.stageFd = undefined; if (fd !== null) s.fs.closeSync(fd); }
   #|     return '';
   #|   } catch(e) { return e.message || e.code || 'I/O failure'; }
   #| }

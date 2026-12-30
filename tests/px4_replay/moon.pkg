@@ -1,4 +1,5 @@
 import {
+  "huahai29/moonclocksync/tests/replay_io" @fixture,
   "huahai29/moonclocksync" @clock,
   "moonbitlang/core/env",
   "moonbitlang/core/int64",

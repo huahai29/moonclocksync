@@ -243,5 +243,37 @@ fn screen_pairs(
       rejected.push(pair.id)
     }
   }
+  // Independent rounding of the two median origins can create false
+  // deviations. Only override screening with a proof for the entire line.
+  if !rejected.is_empty() && exact_positive_line(pairs) {
+    return (pairs, [], Some(options.outlier_floor_ms))
+  }
   (inliers, rejected, Some(cutoff_ms))
+}
+
+///|
+fn exact_positive_line(pairs : Array[Pair]) -> Bool {
+  let a = pairs[0]
+  let b = pairs[pairs.length() - 1]
+  guard b.device_s > a.device_s && b.reference_s > a.reference_s else {
+    return false
+  }
+  let mut bits = 0
+  for p in pairs {
+    bits = bits
+      .max(clock_precision(p.reference_s))
+      .max(clock_precision(p.device_s))
+  }
+  let x = ticks(a.device_s, bits)
+  let y = ticks(a.reference_s, bits)
+  let dx = ticks(b.device_s, bits) - x
+  let dy = ticks(b.reference_s, bits) - y
+  for i in 1..<(pairs.length() - 1) {
+    let p = pairs[i]
+    if (ticks(p.device_s, bits) - x) * dy !=
+      (ticks(p.reference_s, bits) - y) * dx {
+      return false
+    }
+  }
+  true
 }
